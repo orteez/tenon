@@ -1,0 +1,18 @@
+{
+  "name": "@tenon/sim-harness",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.2.17",
+    "@tenon/kernel": "workspace:*",
+    "@tenon/manifest-sdk": "workspace:*",
+    "drizzle-orm": "^0.39.3",
+    "fast-check": "^3.23.2"
+  }
+}

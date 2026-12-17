@@ -1,0 +1,634 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type LineItemRow,
+  type ModuleManifest,
+  type RecordData,
+  type RecordLines,
+  formatMoneyCents,
+} from "@tenon/manifest-sdk";
+import {
+  BookOpen,
+  Boxes,
+  CheckCircle2,
+  Code2,
+  Lock,
+  LockOpen,
+  Shield,
+  UserCheck,
+} from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import {
+  type ActorIdentity,
+  ApiError,
+  createModuleRecord,
+  fetchJournalEntries,
+  fetchModuleRecords,
+  fetchModules,
+  fetchPeriods,
+  fetchRecordDetail,
+  fetchTrialBalance,
+  triggerTransition,
+  updateModuleRecord,
+  updatePeriodStatus,
+} from "./lib/api.js";
+import { CollectionView, MetricStrip, RecordDetail } from "./primitives/index.js";
+
+type ShellView = "module" | "ledger" | "manifest";
+
+function buildActorsFromManifest(manifest: ModuleManifest | undefined): ActorIdentity[] {
+  if (!manifest) {
+    return [
+      {
+        id: "actor_admin",
+        name: "System Admin",
+        title: "Bootstrap",
+        roles: ["finance_manager"],
+      },
+    ];
+  }
+  const roleActors: ActorIdentity[] = manifest.roles.map((r) => ({
+    id: `actor_${r.id}`,
+    name: r.label,
+    title: `${r.permissions.join(", ")}`,
+    roles: [r.id],
+  }));
+  // Sort finance_manager / broadest permission role first for smooth default walkthrough
+  roleActors.sort((a, b) => b.title.length - a.title.length);
+  roleActors.push({
+    id: "actor_guest",
+    name: "Unauthorized Guest",
+    title: "Tests Kernel RBAC (0 perms)",
+    roles: ["guest"],
+  });
+  return roleActors;
+}
+
+export function App() {
+  const queryClient = useQueryClient();
+  const [activeView, setActiveView] = useState<ShellView>("module");
+  const [selectedModuleId, setSelectedModuleId] = useState<string | null>(null);
+  const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
+  const [selectedActorId, setSelectedActorId] = useState<string>("actor_finance_manager");
+  const [kernelError, setKernelError] = useState<string | null>(null);
+
+  const bootstrapActor: ActorIdentity = {
+    id: "actor_shell",
+    name: "Shell",
+    title: "Shell",
+    roles: ["finance_manager"],
+  };
+
+  const modulesQuery = useQuery({
+    queryKey: ["modules"],
+    queryFn: () => fetchModules(bootstrapActor),
+  });
+
+  const manifests = modulesQuery.data ?? [];
+  const activeManifest = useMemo(
+    () => manifests.find((m) => m.id === selectedModuleId) ?? manifests[0],
+    [manifests, selectedModuleId],
+  );
+
+  useEffect(() => {
+    if (!selectedModuleId && manifests[0]) {
+      setSelectedModuleId(manifests[0].id);
+    }
+  }, [manifests, selectedModuleId]);
+
+  const actors = useMemo(() => buildActorsFromManifest(activeManifest), [activeManifest]);
+  const activeActor = useMemo(
+    () => actors.find((a) => a.id === selectedActorId) ?? actors[0] ?? bootstrapActor,
+    [actors, selectedActorId],
+  );
+
+  const recordsQuery = useQuery({
+    queryKey: ["records", activeManifest?.id, activeActor.id],
+    enabled: Boolean(activeManifest),
+    queryFn: () => {
+      if (!activeManifest) return Promise.resolve([]);
+      return fetchModuleRecords(activeManifest.id, activeActor);
+    },
+  });
+
+  const detailQuery = useQuery({
+    queryKey: ["record-detail", activeManifest?.id, selectedRecordId],
+    enabled: Boolean(activeManifest && selectedRecordId),
+    queryFn: () => {
+      if (!activeManifest || !selectedRecordId) {
+        throw new Error("Missing selection");
+      }
+      return fetchRecordDetail(activeManifest.id, selectedRecordId, activeActor);
+    },
+  });
+
+  const trialBalanceQuery = useQuery({
+    queryKey: ["trial-balance"],
+    queryFn: () => fetchTrialBalance(bootstrapActor),
+  });
+
+  const journalEntriesQuery = useQuery({
+    queryKey: ["journal-entries"],
+    enabled: activeView === "ledger",
+    queryFn: () => fetchJournalEntries(bootstrapActor),
+  });
+
+  const periodsQuery = useQuery({
+    queryKey: ["periods"],
+    queryFn: () => fetchPeriods(bootstrapActor),
+  });
+
+  const primaryPeriod = periodsQuery.data?.[0];
+
+  const invalidateAll = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["records"] }),
+      queryClient.invalidateQueries({ queryKey: ["record-detail"] }),
+      queryClient.invalidateQueries({ queryKey: ["trial-balance"] }),
+      queryClient.invalidateQueries({ queryKey: ["journal-entries"] }),
+      queryClient.invalidateQueries({ queryKey: ["periods"] }),
+    ]);
+  };
+
+  const createMutation = useMutation({
+    mutationFn: async (payload: { data: RecordData; lines: RecordLines }) => {
+      if (!activeManifest) throw new Error("No active module");
+      return createModuleRecord(activeManifest.id, payload, activeActor);
+    },
+    onSuccess: async (res) => {
+      setKernelError(null);
+      await invalidateAll();
+      setSelectedRecordId(res.record.id);
+    },
+    onError: (err) => {
+      setKernelError(err instanceof ApiError ? `[${err.code}] ${err.message}` : String(err));
+    },
+  });
+
+  const updateMutation = useMutation({
+    mutationFn: async (payload: {
+      data?: Partial<RecordData>;
+      lines?: RecordLines;
+      expectedVersion?: number;
+    }) => {
+      if (!activeManifest || !selectedRecordId) throw new Error("No record selected");
+      return updateModuleRecord(activeManifest.id, selectedRecordId, payload, activeActor);
+    },
+    onSuccess: async () => {
+      setKernelError(null);
+      await invalidateAll();
+    },
+    onError: (err) => {
+      setKernelError(err instanceof ApiError ? `[${err.code}] ${err.message}` : String(err));
+    },
+  });
+
+  const transitionMutation = useMutation({
+    mutationFn: async (input: { transitionId: string; reason?: string }) => {
+      if (!activeManifest || !selectedRecordId) throw new Error("No record selected");
+      return triggerTransition(
+        activeManifest.id,
+        selectedRecordId,
+        input.transitionId,
+        {
+          reason: input.reason,
+          expectedVersion: detailQuery.data?.record.version,
+        },
+        activeActor,
+      );
+    },
+    onSuccess: async () => {
+      setKernelError(null);
+      await invalidateAll();
+    },
+    onError: (err) => {
+      setKernelError(err instanceof ApiError ? `[${err.code}] ${err.message}` : String(err));
+    },
+  });
+
+  const periodMutation = useMutation({
+    mutationFn: async (nextStatus: "open" | "locked") => {
+      if (!primaryPeriod) throw new Error("No fiscal period");
+      return updatePeriodStatus(primaryPeriod.id, nextStatus, activeActor);
+    },
+    onSuccess: async () => {
+      setKernelError(null);
+      await invalidateAll();
+    },
+  });
+
+  const isBusy =
+    createMutation.isPending || updateMutation.isPending || transitionMutation.isPending;
+
+  const tb = trialBalanceQuery.data;
+
+  return (
+    <div className="flex min-h-screen bg-[#f8f7f4] text-stone-900">
+      {/* Left Navigation Rail */}
+      <aside className="flex w-64 shrink-0 flex-col border-r border-stone-200/90 bg-white">
+        <div className="border-b border-stone-200 px-5 py-4">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-7 w-7 items-center justify-center rounded-md bg-stone-900 font-mono text-xs font-bold text-white">
+              T
+            </div>
+            <div>
+              <div className="text-sm font-semibold tracking-tight text-stone-900">tenon</div>
+              <div className="font-mono text-[10px] text-stone-400">IMMUTABLE KERNEL SHELL</div>
+            </div>
+          </div>
+        </div>
+
+        <nav className="flex-1 space-y-6 p-3" aria-label="Workspace navigation">
+          <div>
+            <div className="px-2.5 pb-1.5 text-[10px] font-semibold tracking-wider text-stone-400 uppercase">
+              Manifest Modules
+            </div>
+            <div className="space-y-0.5">
+              {manifests.map((m) => {
+                const isActive = activeView === "module" && activeManifest?.id === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedModuleId(m.id);
+                      setSelectedRecordId(null);
+                      setActiveView("module");
+                      setKernelError(null);
+                    }}
+                    className={`flex w-full items-center justify-between rounded-md px-2.5 py-2 text-left text-xs font-medium transition-colors ${
+                      isActive ? "bg-stone-900 text-white" : "text-stone-700 hover:bg-stone-100"
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Boxes className="h-3.5 w-3.5 opacity-80" />
+                      {m.name}
+                    </span>
+                    <span
+                      className={`font-mono text-[10px] ${
+                        isActive ? "text-stone-300" : "text-stone-400"
+                      }`}
+                    >
+                      v{m.version}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <div className="px-2.5 pb-1.5 text-[10px] font-semibold tracking-wider text-stone-400 uppercase">
+              Kernel Core
+            </div>
+            <div className="space-y-0.5">
+              <button
+                id="nav-general-ledger"
+                type="button"
+                onClick={() => setActiveView("ledger")}
+                className={`flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium transition-colors ${
+                  activeView === "ledger"
+                    ? "bg-stone-900 text-white"
+                    : "text-stone-700 hover:bg-stone-100"
+                }`}
+              >
+                <BookOpen className="h-3.5 w-3.5 opacity-80" />
+                General Ledger
+              </button>
+              <button
+                id="nav-manifest-contract"
+                type="button"
+                onClick={() => setActiveView("manifest")}
+                className={`flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium transition-colors ${
+                  activeView === "manifest"
+                    ? "bg-stone-900 text-white"
+                    : "text-stone-700 hover:bg-stone-100"
+                }`}
+              >
+                <Code2 className="h-3.5 w-3.5 opacity-80" />
+                Manifest Contract
+              </button>
+            </div>
+          </div>
+        </nav>
+
+        {/* Live Kernel Invariant Proof Footer */}
+        <div className="border-t border-stone-200 bg-stone-50/70 p-3.5">
+          <div className="flex items-center justify-between text-[11px] font-medium text-stone-700">
+            <span className="inline-flex items-center gap-1.5">
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+              GL Invariant
+            </span>
+            <span className="font-mono text-[10px] font-semibold text-emerald-700">
+              {tb?.isBalanced ? "DR === CR" : "CHECKING"}
+            </span>
+          </div>
+          {tb && (
+            <div className="mt-1.5 flex items-center justify-between font-mono text-[11px] text-stone-500 tabular-nums">
+              <span>DR {formatMoneyCents(tb.totalDebitCents)}</span>
+              <span>CR {formatMoneyCents(tb.totalCreditCents)}</span>
+            </div>
+          )}
+        </div>
+      </aside>
+
+      {/* Main Workspace */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Top Kernel Control Bar */}
+        <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-stone-200/90 bg-white/95 px-6 py-3 backdrop-blur-xs">
+          <div>
+            <h1 className="text-sm font-semibold tracking-tight text-stone-900">
+              {activeView === "ledger"
+                ? "Double-Entry General Ledger"
+                : activeView === "manifest"
+                  ? `${activeManifest?.name ?? "Module"} — Manifest Contract`
+                  : (activeManifest?.surfaces.web.collection.title ?? "Loading...")}
+            </h1>
+            <p className="text-xs text-stone-500">
+              {activeView === "ledger"
+                ? "Immutable kernel trial balance and balanced journal entries across all modules"
+                : activeView === "manifest"
+                  ? "Zero custom UI screens — every table, form, state button, and GL hook is derived from this schema"
+                  : activeManifest?.surfaces.web.collection.subtitle}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* Fiscal Period Lock Toggle */}
+            {primaryPeriod && (
+              <button
+                id="period-lock-toggle"
+                type="button"
+                disabled={periodMutation.isPending}
+                onClick={() =>
+                  periodMutation.mutate(primaryPeriod.status === "open" ? "locked" : "open")
+                }
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                  primaryPeriod.status === "open"
+                    ? "border-stone-200 bg-white text-stone-700 hover:bg-stone-50"
+                    : "border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100"
+                }`}
+                title="Toggle fiscal period lock to test kernel PERIOD_LOCKED protection on GL transitions"
+              >
+                {primaryPeriod.status === "open" ? (
+                  <LockOpen className="h-3.5 w-3.5 text-emerald-600" />
+                ) : (
+                  <Lock className="h-3.5 w-3.5 text-rose-600" />
+                )}
+                <span>Period: {primaryPeriod.status.toUpperCase()}</span>
+              </button>
+            )}
+
+            {/* RBAC Actor Switcher */}
+            <div className="flex items-center gap-1.5 rounded-md border border-stone-200 bg-stone-50 px-2.5 py-1">
+              <UserCheck className="h-3.5 w-3.5 text-stone-500" />
+              <label htmlFor="actor-persona-select" className="sr-only">
+                Active RBAC Role
+              </label>
+              <select
+                id="actor-persona-select"
+                value={activeActor.id}
+                onChange={(e) => {
+                  setSelectedActorId(e.target.value);
+                  setKernelError(null);
+                }}
+                className="bg-transparent text-xs font-medium text-stone-800 focus:outline-none"
+              >
+                {actors.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name} ({a.roles.join(", ")})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        </header>
+
+        {/* Main Scroll Content */}
+        <main className="mx-auto w-full max-w-6xl flex-1 space-y-5 p-6">
+          {activeView === "module" &&
+            activeManifest &&
+            (!selectedRecordId ? (
+              <>
+                <MetricStrip manifest={activeManifest} records={recordsQuery.data ?? []} />
+                {recordsQuery.isError ? (
+                  <div className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-xs text-rose-800">
+                    <div className="flex items-center gap-2 font-semibold">
+                      <Shield className="h-4 w-4" />
+                      Kernel RBAC Blocked Read Access
+                    </div>
+                    <p className="mt-1 font-mono text-[11px]">
+                      {recordsQuery.error instanceof Error
+                        ? recordsQuery.error.message
+                        : "Unauthorized"}
+                    </p>
+                  </div>
+                ) : (
+                  <CollectionView
+                    manifest={activeManifest}
+                    records={recordsQuery.data ?? []}
+                    selectedRecordId={selectedRecordId}
+                    actor={activeActor}
+                    isCreating={createMutation.isPending}
+                    onSelectRecord={(id) => {
+                      setSelectedRecordId(id);
+                      setKernelError(null);
+                    }}
+                    onCreateRecord={async (payload) => {
+                      await createMutation.mutateAsync(payload);
+                    }}
+                  />
+                )}
+              </>
+            ) : detailQuery.data ? (
+              <RecordDetail
+                key={`${detailQuery.data.record.id}:${detailQuery.data.record.version}`}
+                manifest={activeManifest}
+                record={detailQuery.data.record}
+                auditLogs={detailQuery.data.auditLogs}
+                journalEntries={detailQuery.data.journalEntries}
+                actor={activeActor}
+                isBusy={isBusy}
+                kernelError={kernelError}
+                onDismissError={() => setKernelError(null)}
+                onBack={() => {
+                  setSelectedRecordId(null);
+                  setKernelError(null);
+                }}
+                onUpdateData={(patch) =>
+                  updateMutation.mutate({
+                    data: patch,
+                    expectedVersion: detailQuery.data?.record.version,
+                  })
+                }
+                onUpdateLines={(relationName: string, rows: LineItemRow[]) =>
+                  updateMutation.mutate({
+                    lines: { [relationName]: rows },
+                    expectedVersion: detailQuery.data?.record.version,
+                  })
+                }
+                onExecuteTransition={(transitionId, reason) =>
+                  transitionMutation.mutate({ transitionId, reason })
+                }
+              />
+            ) : detailQuery.isError ? (
+              <div className="rounded-lg border border-rose-200 bg-rose-50 p-5 text-xs text-rose-900">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-semibold">Unable to Load Record from Kernel</div>
+                    <p className="mt-1 font-mono text-[11px]">
+                      {detailQuery.error instanceof Error
+                        ? detailQuery.error.message
+                        : "Request failed"}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedRecordId(null);
+                      setKernelError(null);
+                    }}
+                    className="rounded-md border border-rose-300 bg-white px-3 py-1.5 text-xs font-medium text-rose-800 hover:bg-rose-100"
+                  >
+                    Back to List
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-lg border border-stone-200 bg-white p-8 text-center text-xs text-stone-400">
+                Loading record from kernel...
+              </div>
+            ))}
+
+          {activeView === "ledger" && (
+            <div className="space-y-5">
+              <div className="rounded-xl border border-stone-200 bg-white shadow-2xs">
+                <div className="flex items-center justify-between border-b border-stone-200 px-5 py-3.5">
+                  <h2 className="text-xs font-semibold tracking-wider text-stone-700 uppercase">
+                    Trial Balance
+                  </h2>
+                  {tb && (
+                    <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-mono text-[11px] font-medium text-emerald-800">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      {tb.isBalanced ? "Balanced" : "IMBALANCED"} · Total DR{" "}
+                      {formatMoneyCents(tb.totalDebitCents)} = CR{" "}
+                      {formatMoneyCents(tb.totalCreditCents)}
+                    </span>
+                  )}
+                </div>
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-stone-200 bg-stone-50 text-[11px] font-medium text-stone-500 uppercase">
+                      <th className="px-5 py-2.5">Code</th>
+                      <th className="px-5 py-2.5">Account</th>
+                      <th className="px-5 py-2.5">Type</th>
+                      <th className="px-5 py-2.5 text-right">Debits</th>
+                      <th className="px-5 py-2.5 text-right">Credits</th>
+                      <th className="px-5 py-2.5 text-right">Net Balance</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-stone-100">
+                    {(tb?.accounts ?? []).map((acct) => (
+                      <tr key={acct.code} className="hover:bg-stone-50/70">
+                        <td className="px-5 py-3 font-mono font-medium text-stone-900">
+                          {acct.code}
+                        </td>
+                        <td className="px-5 py-3 text-stone-800">{acct.name}</td>
+                        <td className="px-5 py-3 font-mono text-[11px] text-stone-500 uppercase">
+                          {acct.type}
+                        </td>
+                        <td className="px-5 py-3 text-right font-mono tabular-nums text-stone-700">
+                          {formatMoneyCents(acct.debitCents)}
+                        </td>
+                        <td className="px-5 py-3 text-right font-mono tabular-nums text-stone-700">
+                          {formatMoneyCents(acct.creditCents)}
+                        </td>
+                        <td className="px-5 py-3 text-right font-mono font-semibold tabular-nums text-stone-900">
+                          {formatMoneyCents(acct.netBalanceCents)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="rounded-xl border border-stone-200 bg-white shadow-2xs">
+                <div className="border-b border-stone-200 px-5 py-3.5">
+                  <h2 className="text-xs font-semibold tracking-wider text-stone-700 uppercase">
+                    Posted Journal Entries ({journalEntriesQuery.data?.length ?? 0})
+                  </h2>
+                </div>
+                <div className="divide-y divide-stone-100">
+                  {(journalEntriesQuery.data ?? []).map((je) => (
+                    <div key={je.entry.id} className="px-5 py-3.5 text-xs">
+                      <div className="flex items-center justify-between">
+                        <div className="font-medium text-stone-900">{je.entry.description}</div>
+                        <div className="font-mono text-[11px] text-stone-400">
+                          {je.entry.moduleId} · {je.entry.transitionId} · {je.entry.id.slice(0, 14)}
+                        </div>
+                      </div>
+                      <div className="mt-2 space-y-1">
+                        {je.lines.map((line) => (
+                          <div
+                            key={line.id}
+                            className="flex items-center justify-between font-mono text-[11px]"
+                          >
+                            <span className="text-stone-600">
+                              <span
+                                className={`mr-2 inline-block w-6 rounded px-1 text-center text-[10px] font-semibold ${
+                                  line.side === "debit"
+                                    ? "bg-sky-100 text-sky-800"
+                                    : "bg-emerald-100 text-emerald-800"
+                                }`}
+                              >
+                                {line.side === "debit" ? "DR" : "CR"}
+                              </span>
+                              Account {line.accountCode}
+                              {line.memo ? ` — ${line.memo}` : ""}
+                            </span>
+                            <span className="font-semibold text-stone-900 tabular-nums">
+                              {formatMoneyCents(line.amountCents)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeView === "manifest" && activeManifest && (
+            <div className="rounded-xl border border-stone-200 bg-white shadow-2xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 px-5 py-3.5">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-xs font-semibold text-stone-900">
+                    {activeManifest.id}@{activeManifest.version}
+                  </span>
+                  <span className="text-xs text-stone-400">·</span>
+                  <span className="text-xs text-stone-500">
+                    {activeManifest.fields.length} fields · {activeManifest.states.length} states ·{" "}
+                    {activeManifest.transitions.length} transitions
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {activeManifest.surfaces.web.primitives.map((p) => (
+                    <span
+                      key={p}
+                      className="rounded bg-stone-100 px-2 py-0.5 font-mono text-[10px] text-stone-700"
+                    >
+                      {p}
+                    </span>
+                  ))}
+                </div>
+              </div>
+              <pre className="max-h-[70vh] overflow-auto bg-stone-950 p-5 font-mono text-[11px] leading-relaxed text-stone-200">
+                {JSON.stringify(activeManifest, null, 2)}
+              </pre>
+            </div>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,40 @@
+import path from "node:path";
+import tailwindcss from "@tailwindcss/vite";
+import react from "@vitejs/plugin-react";
+import { type Plugin, defineConfig } from "vite";
+
+function tenonKernelPlugin(): Plugin {
+  return {
+    name: "tenon-kernel-dev-api",
+    async configureServer(server) {
+      const mod = (await server.ssrLoadModule("/src/server/kernel-middleware.ts")) as {
+        createKernelDevMiddleware: () => Promise<
+          (req: unknown, res: unknown, next: () => void) => Promise<void>
+        >;
+      };
+      const handler = await mod.createKernelDevMiddleware();
+      server.middlewares.use((req, res, next) => {
+        if (!req.url?.startsWith("/api/")) {
+          next();
+          return;
+        }
+        void handler(req, res, next);
+      });
+    },
+  };
+}
+
+export default defineConfig({
+  plugins: [react(), tailwindcss(), tenonKernelPlugin()],
+  resolve: {
+    alias: {
+      "@tenon/manifest-sdk": path.resolve(__dirname, "../../packages/manifest-sdk/src/index.ts"),
+      "@tenon/kernel": path.resolve(__dirname, "../../packages/kernel/src/index.ts"),
+      "@tenon/sim-harness": path.resolve(__dirname, "../../packages/sim-harness/src/index.ts"),
+      "@tenon/module-purchase-orders": path.resolve(
+        __dirname,
+        "../../packages/modules/purchase-orders/src/index.ts",
+      ),
+    },
+  },
+});

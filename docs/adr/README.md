@@ -1,0 +1,39 @@
+# Architecture Decision Records (ADRs)
+
+This directory holds versioned Architecture Decision Records for **tenon**. Because `tenon` is an open-source ERP and software module factory built around strict immutable invariants, architectural decisions are documented transparently and versioned alongside the code.
+
+## Index
+
+| ID | Title | Version | Status | Date |
+| --- | --- | --- | --- | --- |
+| [0001](./0001-immutable-kernel-and-double-entry-ledger.md) | Immutable Kernel & Double-Entry General Ledger | `1.0.0` | Accepted | 2026-12-17 |
+| [0002](./0002-declarative-module-manifest-contract.md) | Declarative `ModuleManifest` Contract (`@tenon/manifest-sdk`) | `1.0.0` | Accepted | 2026-12-17 |
+| [0003](./0003-deterministic-verification-harness.md) | Deterministic Verification Harness (`@tenon/sim-harness`) | `1.0.0` | Accepted | 2026-12-17 |
+| [0004](./0004-manifest-driven-ui-primitives.md) | Manifest-Driven Renderer Shells & 8 Audited UI Primitives | `1.0.0` | Accepted | 2026-12-17 |
+
+## Versioning & Lifecycle Policy
+
+- **Numbering:** Monotonically increasing 4-digit prefix (`NNNN-short-title.md`).
+- **Status:** `Proposed` → `Accepted` → (`Superseded by ADR-NNNN` | `Deprecated`).
+- **Semantic Versioning:** Each ADR carries a `Version: MAJOR.MINOR.PATCH` header and a `Revision History` section:
+  - `PATCH`: Typos or formatting clarifications without semantic change.
+  - `MINOR`: Non-breaking additions (e.g., new optional manifest hints or examples).
+  - `MAJOR`: Breaking architectural shifts—prefer superseding with a new ADR so historical context remains immutable.
+
+## ADR Template
+
+```markdown
+# ADR-NNNN: <Title>
+
+- **Version:** 1.0.0
+- **Status:** Proposed
+- **Date:** YYYY-MM-DD
+- **Scope:** `@tenon/<package>`
+- **Supersedes:** None
+
+## Context
+## Decision
+## Consequences
+## Verification
+## Revision History
+```

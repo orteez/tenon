@@ -1,0 +1,235 @@
+import type { ModuleManifest, RecordData, RecordLines } from "@tenon/manifest-sdk";
+import { Hono } from "hono";
+import type { ContentfulStatusCode } from "hono/utils/http-status";
+import { z } from "zod";
+import type { KernelDatabase } from "./db.js";
+import {
+  createRecord,
+  executeTransition,
+  getRecord,
+  getRecordAuditLogs,
+  listRecords,
+  updateRecord,
+} from "./engine.js";
+import { KernelError, ValidationError } from "./errors.js";
+import {
+  getTrialBalance,
+  listFiscalPeriods,
+  listJournalEntries,
+  setFiscalPeriodStatus,
+} from "./ledger.js";
+import type { Actor } from "./rbac.js";
+
+export interface KernelAppOptions {
+  db: KernelDatabase;
+  manifests: readonly ModuleManifest[];
+  defaultActor?: Actor;
+}
+
+const CreateRecordBodySchema = z.object({
+  id: z.string().min(1).optional(),
+  data: z.record(z.string(), z.unknown()),
+  lines: z.record(z.string(), z.array(z.record(z.string(), z.unknown()))).optional(),
+});
+
+const UpdateRecordBodySchema = z.object({
+  data: z.record(z.string(), z.unknown()).optional(),
+  lines: z.record(z.string(), z.array(z.record(z.string(), z.unknown()))).optional(),
+  expectedVersion: z.number().int().positive().optional(),
+});
+
+const TransitionBodySchema = z.object({
+  reason: z.string().optional(),
+  postingDate: z.string().datetime().optional(),
+  expectedVersion: z.number().int().positive().optional(),
+  idempotencyKey: z.string().min(1).optional(),
+});
+
+const UpdatePeriodBodySchema = z.object({
+  status: z.enum(["open", "locked", "closed"]),
+  reason: z.string().optional(),
+});
+
+function parseActorFromHeaders(headers: Headers, defaultActor: Actor): Actor {
+  const actorId = headers.get("x-tenon-actor-id");
+  const rolesHeader = headers.get("x-tenon-actor-roles");
+  const actorName = headers.get("x-tenon-actor-name") ?? undefined;
+  if (!actorId && !rolesHeader) {
+    return defaultActor;
+  }
+  const roles = rolesHeader
+    ? rolesHeader
+        .split(",")
+        .map((r) => r.trim())
+        .filter((r) => r.length > 0)
+    : [];
+  return {
+    id: actorId ?? defaultActor.id,
+    name: actorName ?? defaultActor.name,
+    roles,
+  };
+}
+
+/**
+ * Generic manifest-driven Hono API for the immutable kernel.
+ * Zero module-specific backend handlers are needed.
+ */
+export function createKernelApp(options: KernelAppOptions): Hono {
+  const app = new Hono();
+  const manifestMap = new Map(options.manifests.map((m) => [m.id, m]));
+  const defaultActor: Actor = options.defaultActor ?? {
+    id: "system",
+    name: "System",
+    roles: [],
+  };
+
+  app.onError((err, c) => {
+    if (err instanceof KernelError) {
+      return c.json(
+        {
+          error: {
+            code: err.code,
+            message: err.message,
+            details: err.details,
+          },
+        },
+        err.statusCode as ContentfulStatusCode,
+      );
+    }
+    const message = err instanceof Error ? err.message : "Unexpected kernel error";
+    return c.json({ error: { code: "INTERNAL_ERROR", message } }, 500);
+  });
+
+  app.get("/api/health", (c) => c.json({ ok: true, modules: [...manifestMap.keys()] }));
+
+  app.get("/api/modules", (c) => c.json({ modules: options.manifests }));
+
+  app.get("/api/modules/:moduleId/records", async (c) => {
+    const manifest = manifestMap.get(c.req.param("moduleId"));
+    if (!manifest) {
+      return c.json({ error: { code: "MODULE_NOT_FOUND", message: "Unknown module" } }, 404);
+    }
+    const actor = parseActorFromHeaders(c.req.raw.headers, defaultActor);
+    const records = await listRecords(options.db, manifest, actor);
+    return c.json({ records });
+  });
+
+  app.post("/api/modules/:moduleId/records", async (c) => {
+    const manifest = manifestMap.get(c.req.param("moduleId"));
+    if (!manifest) {
+      return c.json({ error: { code: "MODULE_NOT_FOUND", message: "Unknown module" } }, 404);
+    }
+    const actor = parseActorFromHeaders(c.req.raw.headers, defaultActor);
+    const body = CreateRecordBodySchema.safeParse(await c.req.json());
+    if (!body.success) {
+      throw new ValidationError("Invalid request body", { issues: body.error.issues });
+    }
+    const result = await createRecord(
+      options.db,
+      manifest,
+      {
+        id: body.data.id,
+        data: body.data.data as RecordData,
+        lines: body.data.lines as RecordLines | undefined,
+      },
+      actor,
+    );
+    return c.json(result, 201);
+  });
+
+  app.get("/api/modules/:moduleId/records/:recordId", async (c) => {
+    const manifest = manifestMap.get(c.req.param("moduleId"));
+    if (!manifest) {
+      return c.json({ error: { code: "MODULE_NOT_FOUND", message: "Unknown module" } }, 404);
+    }
+    const recordId = c.req.param("recordId");
+    const [record, auditLogsList, entries] = await Promise.all([
+      getRecord(options.db, manifest, recordId),
+      getRecordAuditLogs(options.db, manifest.id, recordId),
+      listJournalEntries(options.db, { moduleId: manifest.id, recordId }),
+    ]);
+    return c.json({ record, auditLogs: auditLogsList, journalEntries: entries });
+  });
+
+  app.patch("/api/modules/:moduleId/records/:recordId", async (c) => {
+    const manifest = manifestMap.get(c.req.param("moduleId"));
+    if (!manifest) {
+      return c.json({ error: { code: "MODULE_NOT_FOUND", message: "Unknown module" } }, 404);
+    }
+    const actor = parseActorFromHeaders(c.req.raw.headers, defaultActor);
+    const body = UpdateRecordBodySchema.safeParse(await c.req.json());
+    if (!body.success) {
+      throw new ValidationError("Invalid update body", { issues: body.error.issues });
+    }
+    const result = await updateRecord(
+      options.db,
+      manifest,
+      c.req.param("recordId"),
+      {
+        data: body.data.data as Partial<RecordData> | undefined,
+        lines: body.data.lines as RecordLines | undefined,
+        expectedVersion: body.data.expectedVersion,
+      },
+      actor,
+    );
+    return c.json(result);
+  });
+
+  app.post("/api/modules/:moduleId/records/:recordId/transitions/:transitionId", async (c) => {
+    const manifest = manifestMap.get(c.req.param("moduleId"));
+    if (!manifest) {
+      return c.json({ error: { code: "MODULE_NOT_FOUND", message: "Unknown module" } }, 404);
+    }
+    const actor = parseActorFromHeaders(c.req.raw.headers, defaultActor);
+    const rawBody = await c.req.text();
+    const parsedJson: unknown = rawBody.trim().length > 0 ? JSON.parse(rawBody) : {};
+    const body = TransitionBodySchema.safeParse(parsedJson);
+    if (!body.success) {
+      throw new ValidationError("Invalid transition payload", { issues: body.error.issues });
+    }
+
+    const result = await executeTransition(options.db, manifest, {
+      recordId: c.req.param("recordId"),
+      transitionId: c.req.param("transitionId"),
+      actor,
+      reason: body.data.reason,
+      postingDate: body.data.postingDate ? new Date(body.data.postingDate) : undefined,
+      expectedVersion: body.data.expectedVersion,
+      idempotencyKey: body.data.idempotencyKey,
+    });
+    return c.json(result);
+  });
+
+  app.get("/api/ledger/trial-balance", async (c) => {
+    const trialBalance = await getTrialBalance(options.db);
+    return c.json(trialBalance);
+  });
+
+  app.get("/api/ledger/entries", async (c) => {
+    const entries = await listJournalEntries(options.db);
+    return c.json({ entries });
+  });
+
+  app.get("/api/periods", async (c) => {
+    const periods = await listFiscalPeriods(options.db);
+    return c.json({ periods });
+  });
+
+  app.patch("/api/periods/:periodId", async (c) => {
+    const actor = parseActorFromHeaders(c.req.raw.headers, defaultActor);
+    const body = UpdatePeriodBodySchema.safeParse(await c.req.json());
+    if (!body.success) {
+      throw new ValidationError("Invalid fiscal period payload", { issues: body.error.issues });
+    }
+    const period = await setFiscalPeriodStatus(
+      options.db,
+      c.req.param("periodId"),
+      body.data.status,
+      actor,
+      body.data.reason,
+    );
+    return c.json({ period });
+  });
+
+  return app;
+}

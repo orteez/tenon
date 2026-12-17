@@ -1,0 +1,23 @@
+{
+  "name": "tenon",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": ["packages/*", "packages/modules/*", "apps/*"],
+  "scripts": {
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:invariants": "vitest run --bail=1 --reporter=dot",
+    "dev:web": "bun --filter @tenon/web dev",
+    "build:web": "bun --filter @tenon/web build",
+    "ci": "bun run lint && bun run typecheck && bun run test:invariants"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^1.9.4",
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2",
+    "vitest": "^3.0.5"
+  }
+}

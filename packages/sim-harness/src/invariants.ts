@@ -1,0 +1,232 @@
+import {
+  type KernelDatabase,
+  accounts,
+  auditLogs,
+  journalEntries,
+  journalLines,
+  moduleRecords,
+} from "@tenon/kernel";
+import {
+  type ModuleManifest,
+  getInitialState,
+  getStateDefinition,
+  getTransitionDefinition,
+} from "@tenon/manifest-sdk";
+import { asc } from "drizzle-orm";
+
+export class InvariantViolationError extends Error {
+  constructor(message: string) {
+    super(`KERNEL INVARIANT VIOLATION: ${message}`);
+    this.name = "InvariantViolationError";
+  }
+}
+
+export interface InvariantReport {
+  recordCount: number;
+  journalEntryCount: number;
+  journalLineCount: number;
+  auditLogCount: number;
+  globalDebitCents: number;
+  globalCreditCents: number;
+}
+
+/**
+ * Deterministically verifies all immutable kernel invariants across the entire database:
+ *  1. Every journal entry has >= 2 lines, strictly positive integer amounts, valid accounts,
+ *     and SUM(debits) === SUM(credits).
+ *  2. Globally across the entire ledger, SUM(debits) === SUM(credits).
+ *  3. Every module record is in a valid manifest state and its version matches 1 + updates + transitions.
+ *  4. Every record has a complete, contiguous, RBAC-valid audit trail from its initial state
+ *     to its current state, with no transitions originating from terminal states.
+ *  5. Every journal entry corresponds to a valid transition audit log for an existing record.
+ */
+export async function assertKernelInvariants(
+  db: KernelDatabase,
+  manifests: readonly ModuleManifest[],
+): Promise<InvariantReport> {
+  const manifestMap = new Map(manifests.map((m) => [m.id, m]));
+
+  const [allAccounts, allEntries, allLines, allRecords, allLogs] = await Promise.all([
+    db.select().from(accounts),
+    db.select().from(journalEntries),
+    db.select().from(journalLines),
+    db.select().from(moduleRecords),
+    db.select().from(auditLogs).orderBy(asc(auditLogs.createdAt)),
+  ]);
+
+  const accountCodes = new Set(allAccounts.map((a) => a.code));
+
+  // 1 & 2. Double-entry ledger balance (per-transaction AND global)
+  const linesByEntry = new Map<string, typeof allLines>();
+  let globalDebitCents = 0;
+  let globalCreditCents = 0;
+
+  for (const line of allLines) {
+    if (!Number.isSafeInteger(line.amountCents) || line.amountCents <= 0) {
+      throw new InvariantViolationError(
+        `Journal line "${line.id}" has non-positive or non-integer amount: ${line.amountCents}`,
+      );
+    }
+    if (!accountCodes.has(line.accountCode)) {
+      throw new InvariantViolationError(
+        `Journal line "${line.id}" references non-existent account "${line.accountCode}"`,
+      );
+    }
+    if (line.side === "debit") {
+      globalDebitCents += line.amountCents;
+    } else if (line.side === "credit") {
+      globalCreditCents += line.amountCents;
+    } else {
+      throw new InvariantViolationError(
+        `Journal line "${line.id}" has invalid side "${line.side}"`,
+      );
+    }
+
+    const bucket = linesByEntry.get(line.journalEntryId) ?? [];
+    bucket.push(line);
+    linesByEntry.set(line.journalEntryId, bucket);
+  }
+
+  if (globalDebitCents !== globalCreditCents) {
+    throw new InvariantViolationError(
+      `Global ledger imbalance: SUM(debits)=${globalDebitCents} !== SUM(credits)=${globalCreditCents}`,
+    );
+  }
+
+  for (const entry of allEntries) {
+    const entryLines = linesByEntry.get(entry.id) ?? [];
+    if (entryLines.length < 2) {
+      throw new InvariantViolationError(
+        `Journal entry "${entry.id}" has fewer than 2 lines (${entryLines.length})`,
+      );
+    }
+    let txDebit = 0;
+    let txCredit = 0;
+    for (const line of entryLines) {
+      if (line.side === "debit") txDebit += line.amountCents;
+      else txCredit += line.amountCents;
+    }
+    if (txDebit !== txCredit || txDebit <= 0) {
+      throw new InvariantViolationError(
+        `Transaction "${entry.id}" is unbalanced: debits=${txDebit}, credits=${txCredit}`,
+      );
+    }
+  }
+
+  // 3 & 4. Record state, version monotonicity, and RBAC-verified audit trail chain
+  const logsByRecord = new Map<string, typeof allLogs>();
+  for (const log of allLogs) {
+    if (log.moduleId.startsWith("kernel:")) continue;
+    const key = `${log.moduleId}:${log.recordId}`;
+    const bucket = logsByRecord.get(key) ?? [];
+    bucket.push(log);
+    logsByRecord.set(key, bucket);
+  }
+
+  const recordKeySet = new Set<string>();
+  for (const record of allRecords) {
+    const manifest = manifestMap.get(record.moduleId);
+    if (!manifest) {
+      throw new InvariantViolationError(
+        `Record "${record.id}" references unregistered module "${record.moduleId}"`,
+      );
+    }
+    recordKeySet.add(`${record.moduleId}:${record.id}`);
+
+    const stateDef = getStateDefinition(manifest, record.state);
+    if (!stateDef) {
+      throw new InvariantViolationError(
+        `Record "${record.id}" is in undeclared state "${record.state}"`,
+      );
+    }
+
+    const recordLogs = logsByRecord.get(`${record.moduleId}:${record.id}`) ?? [];
+    if (recordLogs.length === 0) {
+      throw new InvariantViolationError(`Record "${record.id}" is missing audit trail entries`);
+    }
+
+    const firstLog = recordLogs[0];
+    const initialState = getInitialState(manifest);
+    if (!firstLog || firstLog.action !== "create" || firstLog.toState !== initialState.id) {
+      throw new InvariantViolationError(
+        `Record "${record.id}" audit trail must start with create -> "${initialState.id}"`,
+      );
+    }
+
+    let expectedState = initialState.id;
+    let mutationCount = 0;
+
+    for (const log of recordLogs.slice(1)) {
+      if (log.action === "update") {
+        const currentDef = getStateDefinition(manifest, expectedState);
+        if (currentDef?.terminal) {
+          throw new InvariantViolationError(
+            `Record "${record.id}" was updated while in terminal state "${expectedState}"`,
+          );
+        }
+        mutationCount += 1;
+      } else if (log.action === "transition") {
+        if (!log.transitionId) {
+          throw new InvariantViolationError(
+            `Transition audit log "${log.id}" missing transitionId`,
+          );
+        }
+        const tr = getTransitionDefinition(manifest, log.transitionId);
+        if (!tr) {
+          throw new InvariantViolationError(
+            `Audit log "${log.id}" references unknown transition "${log.transitionId}"`,
+          );
+        }
+        if (log.fromState !== expectedState) {
+          throw new InvariantViolationError(
+            `Audit chain discontinuity for record "${record.id}": expected fromState "${expectedState}", got "${log.fromState}"`,
+          );
+        }
+        if (!tr.from.includes(log.fromState) || tr.to !== log.toState) {
+          throw new InvariantViolationError(
+            `Audit log "${log.id}" recorded illegal transition ${log.fromState} -> ${log.toState} for "${tr.id}"`,
+          );
+        }
+        const authorized = log.actorRoles.some((role) => tr.allowedRoles.includes(role));
+        if (!authorized) {
+          throw new InvariantViolationError(
+            `RBAC invariant breached in audit log "${log.id}": actor roles [${log.actorRoles.join(", ")}] not in [${tr.allowedRoles.join(", ")}]`,
+          );
+        }
+        expectedState = tr.to;
+        mutationCount += 1;
+      }
+    }
+
+    if (expectedState !== record.state) {
+      throw new InvariantViolationError(
+        `Record "${record.id}" state "${record.state}" disagrees with audit chain final state "${expectedState}"`,
+      );
+    }
+
+    if (record.version !== 1 + mutationCount) {
+      throw new InvariantViolationError(
+        `Record "${record.id}" version mismatch: expected ${1 + mutationCount}, found ${record.version}`,
+      );
+    }
+  }
+
+  // 5. Every journal entry belongs to an existing record
+  for (const entry of allEntries) {
+    const key = `${entry.moduleId}:${entry.recordId}`;
+    if (!recordKeySet.has(key)) {
+      throw new InvariantViolationError(
+        `Orphaned journal entry "${entry.id}" references missing record "${key}"`,
+      );
+    }
+  }
+
+  return {
+    recordCount: allRecords.length,
+    journalEntryCount: allEntries.length,
+    journalLineCount: allLines.length,
+    auditLogCount: allLogs.length,
+    globalDebitCents,
+    globalCreditCents,
+  };
+}

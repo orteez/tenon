@@ -1,0 +1,38 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "@tenon/manifest-sdk": ["packages/manifest-sdk/src/index.ts"],
+      "@tenon/kernel": ["packages/kernel/src/index.ts"],
+      "@tenon/sim-harness": ["packages/sim-harness/src/index.ts"],
+      "@tenon/module-purchase-orders": ["packages/modules/purchase-orders/src/index.ts"]
+    }
+  },
+  "include": [
+    "packages/*/src/**/*.ts",
+    "packages/*/src/**/*.tsx",
+    "packages/modules/*/src/**/*.ts",
+    "packages/modules/*/src/**/*.tsx",
+    "apps/*/src/**/*.ts",
+    "apps/*/src/**/*.tsx",
+    "vitest.config.ts"
+  ],
+  "exclude": ["node_modules", "**/dist/**"]
+}
