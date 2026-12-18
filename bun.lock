@@ -17,12 +17,14 @@
         "@tenon/kernel": "workspace:*",
         "@tenon/manifest-sdk": "workspace:*",
         "@tenon/module-capital-contributions": "workspace:*",
+        "@tenon/module-deferred-revenue": "workspace:*",
         "@tenon/module-expense-reports": "workspace:*",
         "@tenon/module-fixed-assets": "workspace:*",
         "@tenon/module-inventory-adjustments": "workspace:*",
         "@tenon/module-payroll-runs": "workspace:*",
         "@tenon/module-purchase-orders": "workspace:*",
         "@tenon/module-sales-invoices": "workspace:*",
+        "@tenon/module-vendor-credits": "workspace:*",
         "@tenon/sim-harness": "workspace:*",
         "hono": "^4.7.2",
         "zod": "^3.24.2",
@@ -57,12 +59,14 @@
         "@tenon/kernel": "workspace:*",
         "@tenon/manifest-sdk": "workspace:*",
         "@tenon/module-capital-contributions": "workspace:*",
+        "@tenon/module-deferred-revenue": "workspace:*",
         "@tenon/module-expense-reports": "workspace:*",
         "@tenon/module-fixed-assets": "workspace:*",
         "@tenon/module-inventory-adjustments": "workspace:*",
         "@tenon/module-payroll-runs": "workspace:*",
         "@tenon/module-purchase-orders": "workspace:*",
         "@tenon/module-sales-invoices": "workspace:*",
+        "@tenon/module-vendor-credits": "workspace:*",
         "@tenon/sim-harness": "workspace:*",
         "lucide-react": "^0.475.0",
         "react": "^19.0.0",
@@ -107,6 +111,17 @@
     },
     "packages/modules/capital-contributions": {
       "name": "@tenon/module-capital-contributions",
+      "version": "0.1.0",
+      "dependencies": {
+        "@tenon/manifest-sdk": "workspace:*",
+      },
+      "devDependencies": {
+        "@tenon/kernel": "workspace:*",
+        "@tenon/sim-harness": "workspace:*",
+      },
+    },
+    "packages/modules/deferred-revenue": {
+      "name": "@tenon/module-deferred-revenue",
       "version": "0.1.0",
       "dependencies": {
         "@tenon/manifest-sdk": "workspace:*",
@@ -173,6 +188,17 @@
     },
     "packages/modules/sales-invoices": {
       "name": "@tenon/module-sales-invoices",
+      "version": "0.1.0",
+      "dependencies": {
+        "@tenon/manifest-sdk": "workspace:*",
+      },
+      "devDependencies": {
+        "@tenon/kernel": "workspace:*",
+        "@tenon/sim-harness": "workspace:*",
+      },
+    },
+    "packages/modules/vendor-credits": {
+      "name": "@tenon/module-vendor-credits",
       "version": "0.1.0",
       "dependencies": {
         "@tenon/manifest-sdk": "workspace:*",
@@ -421,6 +447,8 @@
 
     "@tenon/module-capital-contributions": ["@tenon/module-capital-contributions@workspace:packages/modules/capital-contributions"],
 
+    "@tenon/module-deferred-revenue": ["@tenon/module-deferred-revenue@workspace:packages/modules/deferred-revenue"],
+
     "@tenon/module-expense-reports": ["@tenon/module-expense-reports@workspace:packages/modules/expense-reports"],
 
     "@tenon/module-fixed-assets": ["@tenon/module-fixed-assets@workspace:packages/modules/fixed-assets"],
@@ -432,6 +460,8 @@
     "@tenon/module-purchase-orders": ["@tenon/module-purchase-orders@workspace:packages/modules/purchase-orders"],
 
     "@tenon/module-sales-invoices": ["@tenon/module-sales-invoices@workspace:packages/modules/sales-invoices"],
+
+    "@tenon/module-vendor-credits": ["@tenon/module-vendor-credits@workspace:packages/modules/vendor-credits"],
 
     "@tenon/sim-harness": ["@tenon/sim-harness@workspace:packages/sim-harness"],
 

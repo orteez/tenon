@@ -16,6 +16,8 @@ This directory holds versioned Architecture Decision Records for **tenon**. Beca
 | [0008](./0008-module-factory-cli-and-standalone-api.md) | Module Factory CLI (`@tenon/cli`) & Standalone API Runtime (`@tenon/api`) | `1.0.0` | Accepted | 2026-12-18 |
 | [0009](./0009-immutable-reversals-and-period-close.md) | Immutable Reversing Entries & Permanent Period-End Close | `1.0.0` | Accepted | 2026-12-18 |
 | [0010](./0010-production-postgres-pg-boss-and-release-governance.md) | Production PostgreSQL / `pg-boss` Runtime & Open-Source Release Governance | `1.0.0` | Accepted | 2026-12-18 |
+| [0011](./0011-three-statement-cash-flow-and-reconciliation.md) | Three-Statement Cash Flow & Reconciliation Invariant | `1.0.0` | Accepted | 2026-12-18 |
+| [0012](./0012-dynamic-openapi-and-nine-module-erp.md) | Dynamic OpenAPI 3.1 Specification & Nine-Module ERP Suite | `1.0.0` | Accepted | 2026-12-18 |
 
 ## Versioning & Lifecycle Policy
 

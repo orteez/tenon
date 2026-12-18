@@ -426,6 +426,8 @@ describe("@tenon/api runtime and server", () => {
       "payroll-runs",
       "capital-contributions",
       "fixed-assets",
+      "deferred-revenue",
+      "vendor-credits",
     ]);
 
     const serverRuntime = await createTenonApiServer();
@@ -433,7 +435,18 @@ describe("@tenon/api runtime and server", () => {
       const res = await serverRuntime.app.request("/api/runtime");
       expect(res.status).toBe(200);
       const payload = (await res.json()) as RuntimeStatusResponse;
-      expect(payload.moduleCount).toBe(7);
+      expect(payload.moduleCount).toBe(9);
+
+      const openapiRes = await serverRuntime.app.request("/api/openapi.json");
+      expect(openapiRes.status).toBe(200);
+      const spec = (await openapiRes.json()) as {
+        openapi: string;
+        paths: Record<string, unknown>;
+      };
+      expect(spec.openapi).toBe("3.1.0");
+      expect(spec.paths["/api/ledger/cash-flow"]).toBeDefined();
+      expect(spec.paths["/api/modules/deferred-revenue/records"]).toBeDefined();
+      expect(spec.paths["/api/modules/vendor-credits/records"]).toBeDefined();
     } finally {
       await serverRuntime.close();
     }
@@ -445,7 +458,7 @@ describe("@tenon/api runtime and server", () => {
       expect(fetchRes.status).toBe(200);
       const body = (await fetchRes.json()) as { ok: boolean; modules: string[] };
       expect(body.ok).toBe(true);
-      expect(body.modules).toHaveLength(7);
+      expect(body.modules).toHaveLength(9);
     } finally {
       await closeSharedApiRuntime();
     }

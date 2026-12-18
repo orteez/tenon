@@ -27,7 +27,7 @@ import {
   listOutboxEvents,
 } from "./outbox.js";
 import type { Actor } from "./rbac.js";
-import { getFinancialStatements } from "./reports.js";
+import { getCashFlowStatement, getFinancialStatements } from "./reports.js";
 import type { OutboxEventStatus } from "./schema.js";
 
 export interface KernelAppOptions {
@@ -244,6 +244,13 @@ export function createKernelApp(options: KernelAppOptions): Hono {
   app.get("/api/ledger/statements", async (c) => {
     const statements = await getFinancialStatements(options.db);
     return c.json(statements);
+  });
+
+  app.get("/api/ledger/cash-flow", async (c) => {
+    const rawAccount = c.req.query("account")?.trim();
+    const cashAccountCode = rawAccount && rawAccount.length > 0 ? rawAccount : "1000";
+    const cashFlow = await getCashFlowStatement(options.db, cashAccountCode);
+    return c.json(cashFlow);
   });
 
   app.get("/api/ledger/entries", async (c) => {

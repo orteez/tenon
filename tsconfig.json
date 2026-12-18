@@ -34,6 +34,8 @@
         "packages/modules/capital-contributions/src/index.ts"
       ],
       "@tenon/module-fixed-assets": ["packages/modules/fixed-assets/src/index.ts"],
+      "@tenon/module-deferred-revenue": ["packages/modules/deferred-revenue/src/index.ts"],
+      "@tenon/module-vendor-credits": ["packages/modules/vendor-credits/src/index.ts"],
       "@tenon/api": ["apps/api/src/index.ts"],
       "@tenon/desktop": ["apps/desktop/src/index.ts"],
       "@tenon/mobile": ["apps/mobile/src/index.ts"]

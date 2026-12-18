@@ -4,6 +4,7 @@ import {
   CAPITAL_CONTRIBUTION_SEEDS,
   capitalContributionsManifest,
 } from "@tenon/module-capital-contributions";
+import { DEFERRED_REVENUE_SEEDS, deferredRevenueManifest } from "@tenon/module-deferred-revenue";
 import { EXPENSE_REPORT_SEEDS, expenseReportsManifest } from "@tenon/module-expense-reports";
 import { FIXED_ASSET_SEEDS, fixedAssetsManifest } from "@tenon/module-fixed-assets";
 import {
@@ -13,6 +14,7 @@ import {
 import { PAYROLL_RUN_SEEDS, payrollRunsManifest } from "@tenon/module-payroll-runs";
 import { PURCHASE_ORDER_SEEDS, purchaseOrdersManifest } from "@tenon/module-purchase-orders";
 import { SALES_INVOICE_SEEDS, salesInvoicesManifest } from "@tenon/module-sales-invoices";
+import { VENDOR_CREDIT_SEEDS, vendorCreditsManifest } from "@tenon/module-vendor-credits";
 import { assertKernelInvariants, createSimEnvironment } from "@tenon/sim-harness";
 import { describe, expect, it } from "vitest";
 
@@ -130,7 +132,7 @@ describe("apps/web seeded kernel API workflow", () => {
     }
   });
 
-  it("runs all 7 seeded ERP modules with balanced statements, contra-assets, reversals, and outbox dispatch", async () => {
+  it("runs all 9 seeded ERP modules with reconciled three-statement financials, reversals, outbox dispatch, and permanent period close", async () => {
     const manifests: ModuleManifest[] = [
       purchaseOrdersManifest,
       salesInvoicesManifest,
@@ -139,6 +141,8 @@ describe("apps/web seeded kernel API workflow", () => {
       payrollRunsManifest,
       capitalContributionsManifest,
       fixedAssetsManifest,
+      deferredRevenueManifest,
+      vendorCreditsManifest,
     ];
     const env = await createSimEnvironment(manifests);
     try {
@@ -170,6 +174,14 @@ describe("apps/web seeded kernel API workflow", () => {
         id: "actor_payroll_clerk",
         roles: ["payroll_clerk"],
       });
+      await seedAll(env.db, deferredRevenueManifest, DEFERRED_REVENUE_SEEDS, {
+        id: "actor_billing_ops",
+        roles: ["billing_ops"],
+      });
+      await seedAll(env.db, vendorCreditsManifest, VENDOR_CREDIT_SEEDS, {
+        id: "actor_ap_clerk",
+        roles: ["ap_clerk"],
+      });
 
       const app = createKernelApp({
         db: env.db,
@@ -183,7 +195,7 @@ describe("apps/web seeded kernel API workflow", () => {
         "x-tenon-actor-roles": "finance_manager",
       };
 
-      // 1. Live financial statements verify Assets === Liabilities + Equity + Net Income
+      // 1. Live three-statement financial package verifies Assets === Liabilities + Equity + Net Income and cash flow reconciliation
       const stRes = await app.request("/api/ledger/statements", { headers: financeHeaders });
       expect(stRes.status).toBe(200);
       const st = (await stRes.json()) as {
@@ -192,6 +204,11 @@ describe("apps/web seeded kernel API workflow", () => {
           totalEquityCents: number;
           assetAccounts: Array<{ code: string; balanceCents: number }>;
         };
+        cashFlowStatement?: {
+          reconcilesWithBalanceSheet: boolean;
+          endingCashCents: number;
+          balanceSheetCashCents: number;
+        };
       };
       expect(st.balanceSheet.equationHolds).toBe(true);
       expect(st.balanceSheet.totalEquityCents).toBe(10_000_000); // $100,000 opening equity
@@ -199,8 +216,25 @@ describe("apps/web seeded kernel API workflow", () => {
       const accumDepr = st.balanceSheet.assetAccounts.find((a) => a.code === "1510");
       expect(cash?.balanceCents).toBeGreaterThan(0);
       expect(accumDepr?.balanceCents).toBeLessThan(0); // contra-asset reduces Total Assets
+      expect(st.cashFlowStatement?.reconcilesWithBalanceSheet).toBe(true);
+      expect(st.cashFlowStatement?.endingCashCents).toBe(cash?.balanceCents);
 
-      // 2. Reverse a posted journal entry via HTTP and verify double-reversal is rejected
+      // 2. Direct Cash Flow endpoint reconciles with Balance Sheet cash
+      const cfRes = await app.request("/api/ledger/cash-flow", { headers: financeHeaders });
+      expect(cfRes.status).toBe(200);
+      const cf = (await cfRes.json()) as {
+        reconcilesWithBalanceSheet: boolean;
+        endingCashCents: number;
+        balanceSheetCashCents: number;
+        netFinancingCents: number;
+        netInvestingCents: number;
+      };
+      expect(cf.reconcilesWithBalanceSheet).toBe(true);
+      expect(cf.endingCashCents).toBe(cf.balanceSheetCashCents);
+      expect(cf.netFinancingCents).toBe(10_000_000); // capital contribution
+      expect(cf.netInvestingCents).toBeLessThan(0); // fixed assets capitalized
+
+      // 3. Reverse a posted journal entry via HTTP and verify double-reversal is rejected
       const entriesRes = await app.request("/api/ledger/entries", { headers: financeHeaders });
       const { entries } = (await entriesRes.json()) as {
         entries: Array<{ entry: { id: string } }>;
@@ -222,7 +256,7 @@ describe("apps/web seeded kernel API workflow", () => {
       });
       expect(doubleRevRes.status).toBe(409);
 
-      // 3. Dispatch all pending outbox events via HTTP
+      // 4. Dispatch all pending outbox events via HTTP
       const dispatchRes = await app.request("/api/outbox/dispatch", {
         method: "POST",
         headers: financeHeaders,
@@ -235,6 +269,26 @@ describe("apps/web seeded kernel API workflow", () => {
       };
       expect(dispatchSummary.dispatched).toBeGreaterThan(30);
       expect(dispatchSummary.failed).toBe(0);
+
+      // 5. Permanent period close seals period and blocks subsequent ledger postings with 423
+      const closeRes = await app.request(`/api/periods/${env.defaultPeriodId}/close`, {
+        method: "POST",
+        headers: financeHeaders,
+        body: JSON.stringify({ reason: "Year-end close test" }),
+      });
+      expect(closeRes.status).toBe(200);
+      const closeJson = (await closeRes.json()) as { period: { status: string } };
+      expect(closeJson.period.status).toBe("closed");
+
+      const blockedPost = await app.request(
+        "/api/modules/vendor-credits/records/vc_seed_001/transitions/apply_credit",
+        {
+          method: "POST",
+          headers: financeHeaders,
+          body: JSON.stringify({ reason: "Attempt after close" }),
+        },
+      );
+      expect(blockedPost.status).toBe(423);
 
       await assertKernelInvariants(env.db, manifests);
     } finally {

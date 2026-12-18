@@ -36,6 +36,14 @@ export default defineConfig({
         __dirname,
         "packages/modules/fixed-assets/src/index.ts",
       ),
+      "@tenon/module-deferred-revenue": path.resolve(
+        __dirname,
+        "packages/modules/deferred-revenue/src/index.ts",
+      ),
+      "@tenon/module-vendor-credits": path.resolve(
+        __dirname,
+        "packages/modules/vendor-credits/src/index.ts",
+      ),
       "@tenon/api": path.resolve(__dirname, "apps/api/src/index.ts"),
       "@tenon/desktop": path.resolve(__dirname, "apps/desktop/src/index.ts"),
       "@tenon/mobile": path.resolve(__dirname, "apps/mobile/src/index.ts"),

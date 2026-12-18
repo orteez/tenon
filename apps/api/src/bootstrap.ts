@@ -11,6 +11,7 @@ import {
   CAPITAL_CONTRIBUTION_SEEDS,
   capitalContributionsManifest,
 } from "@tenon/module-capital-contributions";
+import { DEFERRED_REVENUE_SEEDS, deferredRevenueManifest } from "@tenon/module-deferred-revenue";
 import { EXPENSE_REPORT_SEEDS, expenseReportsManifest } from "@tenon/module-expense-reports";
 import { FIXED_ASSET_SEEDS, fixedAssetsManifest } from "@tenon/module-fixed-assets";
 import {
@@ -20,9 +21,11 @@ import {
 import { PAYROLL_RUN_SEEDS, payrollRunsManifest } from "@tenon/module-payroll-runs";
 import { PURCHASE_ORDER_SEEDS, purchaseOrdersManifest } from "@tenon/module-purchase-orders";
 import { SALES_INVOICE_SEEDS, salesInvoicesManifest } from "@tenon/module-sales-invoices";
+import { VENDOR_CREDIT_SEEDS, vendorCreditsManifest } from "@tenon/module-vendor-credits";
 import { type SimEnvironment, createSimEnvironment } from "@tenon/sim-harness";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
+import { generateOpenApiSpec } from "./openapi.js";
 
 export type RuntimeMode = "pglite" | "postgres";
 
@@ -214,6 +217,24 @@ export function createDefaultModuleRegistry(
         roles: ["asset_custodian"],
       },
     },
+    {
+      manifest: deferredRevenueManifest,
+      seeds: DEFERRED_REVENUE_SEEDS,
+      seedCreator: {
+        id: "actor_billing_ops",
+        name: "Devon Park",
+        roles: ["billing_ops"],
+      },
+    },
+    {
+      manifest: vendorCreditsManifest,
+      seeds: VENDOR_CREDIT_SEEDS,
+      seedCreator: {
+        id: "actor_ap_clerk",
+        name: "Hannah Lin",
+        roles: ["ap_clerk"],
+      },
+    },
     ...extraModules,
   ];
 }
@@ -311,6 +332,9 @@ function mountApiApp(params: {
     };
     return c.json(payload);
   });
+
+  const openApiSpec = generateOpenApiSpec(params.manifests);
+  app.get("/api/openapi.json", (c) => c.json(openApiSpec));
 
   const kernelApp = createKernelApp({
     db: params.db,

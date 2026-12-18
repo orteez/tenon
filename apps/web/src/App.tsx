@@ -24,6 +24,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   type ActorIdentity,
   ApiError,
+  closePeriodApi,
   createModuleRecord,
   dispatchOutboxApi,
   fetchFinancialStatements,
@@ -239,6 +240,8 @@ export function App() {
   const [reversalReason, setReversalReason] = useState("");
   const [ledgerNotice, setLedgerNotice] = useState<string | null>(null);
 
+  const [confirmClosePeriod, setConfirmClosePeriod] = useState(false);
+
   const periodMutation = useMutation({
     mutationFn: async (nextStatus: "open" | "locked") => {
       if (!primaryPeriod) throw new Error("No fiscal period");
@@ -247,6 +250,22 @@ export function App() {
     onSuccess: async () => {
       setKernelError(null);
       await invalidateAll();
+    },
+  });
+
+  const closePeriodMutation = useMutation({
+    mutationFn: async () => {
+      if (!primaryPeriod) throw new Error("No fiscal period");
+      return closePeriodApi(primaryPeriod.id, "Permanent period-end close from shell", activeActor);
+    },
+    onSuccess: async () => {
+      setConfirmClosePeriod(false);
+      setKernelError(null);
+      await invalidateAll();
+    },
+    onError: (err) => {
+      setConfirmClosePeriod(false);
+      setKernelError(err instanceof ApiError ? `[${err.code}] ${err.message}` : String(err));
     },
   });
 
@@ -435,8 +454,8 @@ export function App() {
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top Kernel Control Bar */}
         <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-stone-200/90 bg-white/95 px-6 py-3 backdrop-blur-xs">
-          <div>
-            <h1 className="text-sm font-semibold tracking-tight text-stone-900">
+          <div className="min-w-0 flex-1">
+            <h1 className="truncate text-sm font-semibold tracking-tight text-stone-900">
               {activeView === "ledger"
                 ? "Double-Entry General Ledger"
                 : activeView === "statements"
@@ -449,11 +468,11 @@ export function App() {
                         ? `${activeManifest?.name ?? "Module"} — Manifest Contract`
                         : (activeManifest?.surfaces.web.collection.title ?? "Loading...")}
             </h1>
-            <p className="text-xs text-stone-500">
+            <p className="truncate text-xs text-stone-500">
               {activeView === "ledger"
                 ? "Immutable kernel trial balance and balanced journal entries across all modules"
                 : activeView === "statements"
-                  ? "Live P&L and Balance Sheet — Assets = Liabilities + Equity + Net Income"
+                  ? "Live P&L, Balance Sheet, and Direct-Method Cash Flow Statement"
                   : activeView === "outbox"
                     ? "Atomic pg-boss transition events written inside every kernel state-machine transaction"
                     : activeView === "studio"
@@ -464,30 +483,74 @@ export function App() {
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            {/* Fiscal Period Lock Toggle */}
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {/* Fiscal Period Lock Toggle + Close Period Control */}
             {primaryPeriod && (
-              <button
-                id="period-lock-toggle"
-                type="button"
-                disabled={periodMutation.isPending}
-                onClick={() =>
-                  periodMutation.mutate(primaryPeriod.status === "open" ? "locked" : "open")
-                }
-                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                  primaryPeriod.status === "open"
-                    ? "border-stone-200 bg-white text-stone-700 hover:bg-stone-50"
-                    : "border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100"
-                }`}
-                title="Toggle fiscal period lock to test kernel PERIOD_LOCKED protection on GL transitions"
-              >
-                {primaryPeriod.status === "open" ? (
-                  <LockOpen className="h-3.5 w-3.5 text-emerald-600" />
-                ) : (
-                  <Lock className="h-3.5 w-3.5 text-rose-600" />
-                )}
-                <span>Period: {primaryPeriod.status.toUpperCase()}</span>
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  id="period-lock-toggle"
+                  type="button"
+                  disabled={periodMutation.isPending || primaryPeriod.status === "closed"}
+                  onClick={() =>
+                    periodMutation.mutate(primaryPeriod.status === "open" ? "locked" : "open")
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-75 ${
+                    primaryPeriod.status === "open"
+                      ? "border-stone-200 bg-white text-stone-700 hover:bg-stone-50"
+                      : primaryPeriod.status === "closed"
+                        ? "border-stone-300 bg-stone-100 text-stone-700"
+                        : "border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100"
+                  }`}
+                  title={
+                    primaryPeriod.status === "closed"
+                      ? "Fiscal period is permanently closed and sealed"
+                      : "Toggle fiscal period lock to test kernel PERIOD_LOCKED protection on GL transitions"
+                  }
+                >
+                  {primaryPeriod.status === "open" ? (
+                    <LockOpen className="h-3.5 w-3.5 text-emerald-600" />
+                  ) : primaryPeriod.status === "closed" ? (
+                    <Lock className="h-3.5 w-3.5 text-stone-600" />
+                  ) : (
+                    <Lock className="h-3.5 w-3.5 text-rose-600" />
+                  )}
+                  <span>Period: {primaryPeriod.status.toUpperCase()}</span>
+                </button>
+
+                {primaryPeriod.status !== "closed" &&
+                  (confirmClosePeriod ? (
+                    <div className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-xs">
+                      <span className="font-medium text-amber-900">Close?</span>
+                      <button
+                        id="period-close-confirm"
+                        type="button"
+                        disabled={closePeriodMutation.isPending}
+                        onClick={() => closePeriodMutation.mutate()}
+                        className="rounded bg-stone-900 px-1.5 py-0.5 text-[11px] font-medium text-white hover:bg-stone-800 disabled:opacity-50"
+                      >
+                        Confirm
+                      </button>
+                      <button
+                        type="button"
+                        disabled={closePeriodMutation.isPending}
+                        onClick={() => setConfirmClosePeriod(false)}
+                        className="rounded border border-stone-300 bg-white px-1.5 py-0.5 text-[11px] text-stone-600 hover:bg-stone-100"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      id="period-close-btn"
+                      type="button"
+                      onClick={() => setConfirmClosePeriod(true)}
+                      className="rounded-md border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-medium text-stone-600 transition-colors hover:border-amber-300 hover:bg-amber-50 hover:text-amber-900"
+                      title="Permanently close this fiscal period (transfers P&L to Retained Earnings 3100)"
+                    >
+                      Close Period
+                    </button>
+                  ))}
+              </div>
             )}
 
             {/* RBAC Actor Switcher */}

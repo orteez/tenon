@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-18
+
+### Added
+
+- **Direct-Method Statement of Cash Flows & Reconciliation Invariant (`@tenon/kernel`, `@tenon/sim-harness`, ADR-0011):**
+  - Added `CashFlowCategory`, `CashFlowLineItem`, `CashFlowStatement`, and `getCashFlowStatement(db, cashAccountCode = "1000")` in `packages/kernel/src/reports.ts` (re-exported via `packages/kernel/src/index.ts`).
+  - Classifies net cash deltas per journal entry by counter-account precedence (`equity` → `financing`, `15xx` fixed assets → `investing`, else `operating`), excludes zero-net cash-to-cash entries, and nets reversing entries cleanly in the same activity category.
+  - Added `GET /api/ledger/cash-flow` (accepting optional `?account=` query parameter defaulting to `"1000"`).
+  - Extended `assertKernelInvariants()` (`@tenon/sim-harness`) to assert `reconcilesWithBalanceSheet === true` (`endingCashCents === balanceSheetCashCents`) on every invariant check and fuzz run.
+- **Dynamic OpenAPI `3.1.0` Spec & CLI Catalog Export (`@tenon/api`, `@tenon/cli`, ADR-0012):**
+  - Added zero-dependency `generateOpenApiSpec()` (`apps/api/src/openapi.ts`) and `GET /api/openapi.json` emitting core kernel routes, dynamic per-module CRUD/transition routes, and manifest-derived component schemas, verified by `apps/api/src/openapi.test.ts`.
+  - Added `buildModuleCatalogSummary()` (`packages/cli/src/export-schema.ts`) exporting structured catalog metadata per registered `ModuleManifest`.
+- **Two New Isolated Vertical Modules — 9-Module ERP (`packages/modules/`, ADR-0012):**
+  - `@tenon/module-deferred-revenue`: Contract liability & revenue recognition (`collect_upfront`: `DR 1000 Cash / CR 2300 Deferred Revenue`; `recognize_revenue`: `DR 2300 Deferred Revenue / CR 4000 Revenue`; `cancel`: `draft -> cancelled`), with 3 B2B SaaS contract seeds and deterministic fuzz test (`seed: 20261224`).
+  - `@tenon/module-vendor-credits`: Supplier credit memo workflow (`submit`, `return_draft`, `apply_credit`: `DR 2100 Accounts Payable / CR 1300 Inventory`; `void_credit`: `draft -> voided`), with 2 seed records and deterministic fuzz test (`seed: 20261225`).
+- **Web UI Three-Statement Card & Period Close Confirmation (`apps/web`, ADR-0011):**
+  - Exported `CashFlowCategory`, `CashFlowLineItemDto`, and `CashFlowStatementDto` from `apps/web/src/reports/FinancialStatementsView.tsx` and added the **Statement of Cash Flows (Direct Method)** card with reconciliation badge, categorized activity sections, empty states, and ending cash summary footer.
+  - Added explicit confirmation UI for permanent fiscal period close (`POST /api/periods/:periodId/close`).
+- **Architecture Decision Records:**
+  - Added versioned ADRs `0011` and `0012`.
+
+### Changed
+
+- Embedded `cashFlowStatement` in `getFinancialStatements()` and updated the `FinancialStatements` return type (`packages/kernel/src/reports.ts`) and `GET /api/ledger/statements` response payload (kept optional on the Web UI DTO for backwards compatibility).
+
 ## [0.4.0] - 2026-12-18
 
 ### Added
@@ -76,7 +101,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Repository Foundations:**
   - GitHub Actions CI workflow (`.github/workflows/ci.yml`), `CONTRIBUTING.md`, MIT `LICENSE`, and versioned ADRs `0001`–`0004`.
 
-[Unreleased]: https://github.com/orteez/tenon/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/orteez/tenon/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/orteez/tenon/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/orteez/tenon/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/orteez/tenon/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/orteez/tenon/compare/v0.1.0...v0.2.0

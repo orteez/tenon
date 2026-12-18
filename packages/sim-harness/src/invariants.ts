@@ -2,6 +2,7 @@ import {
   type KernelDatabase,
   accounts,
   auditLogs,
+  getCashFlowStatement,
   getFinancialStatements,
   journalEntries,
   journalLines,
@@ -49,6 +50,7 @@ export interface InvariantReport {
  *  7. Outbox Atomicity: every transition, reversal, and period_close audit log has exactly 1
  *     matching outbox event, and no orphaned outbox events exist.
  *  8. Accounting Equation: Assets === Liabilities + Equity + Net Income (Retained Earnings).
+ *  9. Cash Flow Reconciliation: Direct-Method Cash Flow Statement endingCashCents === balanceSheetCashCents.
  */
 export async function assertKernelInvariants(
   db: KernelDatabase,
@@ -332,6 +334,14 @@ export async function assertKernelInvariants(
   if (!statements.balanceSheet.equationHolds) {
     throw new InvariantViolationError(
       `Accounting equation violated: Assets (${statements.balanceSheet.totalAssetsCents}) !== Liabilities (${statements.balanceSheet.totalLiabilitiesCents}) + Equity (${statements.balanceSheet.totalEquityCents}) + Retained Earnings (${statements.balanceSheet.retainedEarningsCents}) = ${statements.balanceSheet.totalLiabilitiesAndEquityCents}`,
+    );
+  }
+
+  // 9. Cash Flow Reconciliation: Direct-Method ending cash equals Balance Sheet cash (1000)
+  const cashFlow = await getCashFlowStatement(db);
+  if (!cashFlow.reconcilesWithBalanceSheet) {
+    throw new InvariantViolationError(
+      `Cash flow reconciliation violated for account "${cashFlow.cashAccountCode}": endingCashCents (${cashFlow.endingCashCents}) !== balanceSheetCashCents (${cashFlow.balanceSheetCashCents})`,
     );
   }
 

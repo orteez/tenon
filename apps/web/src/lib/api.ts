@@ -261,3 +261,14 @@ export async function reverseJournalEntryApi(
     body: JSON.stringify({ reason }),
   });
 }
+
+export async function closePeriodApi(
+  periodId: string,
+  reason: string,
+  actor: ActorIdentity,
+): Promise<{ period: FiscalPeriodDto; closingEntryId?: string | null }> {
+  return apiFetch(`/api/periods/${encodeURIComponent(periodId)}/close`, actor, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
+}

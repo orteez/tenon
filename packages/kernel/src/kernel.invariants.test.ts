@@ -1,5 +1,6 @@
 import {
   type Actor,
+  type CashFlowStatement,
   type CloseFiscalPeriodResult,
   type DispatchOutboxResult,
   type FinancialStatements,
@@ -19,6 +20,7 @@ import {
   createRecord,
   dispatchPendingOutboxEvents,
   executeTransition,
+  getCashFlowStatement,
   getFinancialStatements,
   getTrialBalance,
   listOutboxEvents,
@@ -897,6 +899,239 @@ describe("@tenon/kernel core invariants", () => {
 
       const report = await assertKernelInvariants(env.db, [miniManifest]);
       expect(report.outboxEventCount).toBe(3);
+    } finally {
+      await env.close();
+    }
+  });
+
+  it("reconciles an empty ledger on the Direct-Method Cash Flow Statement", async () => {
+    const env = await createSimEnvironment([miniManifest]);
+    try {
+      const cashFlow = await getCashFlowStatement(env.db);
+      expect(cashFlow).toEqual({
+        cashAccountCode: "1000",
+        operatingActivities: [],
+        investingActivities: [],
+        financingActivities: [],
+        netOperatingCents: 0,
+        netInvestingCents: 0,
+        netFinancingCents: 0,
+        netCashChangeCents: 0,
+        endingCashCents: 0,
+        balanceSheetCashCents: 0,
+        reconcilesWithBalanceSheet: true,
+      });
+
+      const missingAcct = await getCashFlowStatement(env.db, "1099");
+      expect(missingAcct.cashAccountCode).toBe("1099");
+      expect(missingAcct.endingCashCents).toBe(0);
+      expect(missingAcct.balanceSheetCashCents).toBe(0);
+      expect(missingAcct.reconcilesWithBalanceSheet).toBe(true);
+
+      const statements = await getFinancialStatements(env.db);
+      expect(statements.cashFlowStatement).toEqual(cashFlow);
+
+      await assertKernelInvariants(env.db, [miniManifest]);
+    } finally {
+      await env.close();
+    }
+  });
+
+  it("classifies operating, investing (1500/1510), and financing (3000) cash flows, nets reversals cleanly, and serves GET /api/ledger/cash-flow", async () => {
+    const env = await createSimEnvironment([miniManifest]);
+    try {
+      await seedChartOfAccounts(env.db, [
+        { code: "1010", name: "Cash - Petty", type: "asset", normalBalance: "debit" },
+        { code: "1200", name: "Accounts Receivable", type: "asset", normalBalance: "debit" },
+        { code: "1500", name: "Equipment", type: "asset", normalBalance: "debit" },
+        { code: "1510", name: "Leasehold Improvements", type: "asset", normalBalance: "debit" },
+        { code: "3000", name: "Owner Equity", type: "equity", normalBalance: "credit" },
+        { code: "4000", name: "Product Revenue", type: "revenue", normalBalance: "credit" },
+      ]);
+
+      const rec = await createRecord(
+        env.db,
+        miniManifest,
+        { data: { claimNumber: "EXP-701", amountCents: 4_000 } },
+        employee,
+      );
+
+      // Financing inflow: DR 1000 Cash / CR 3000 Owner Equity (+100,000)
+      await postJournalEntry(env.db, {
+        moduleId: miniManifest.id,
+        recordId: rec.record.id,
+        transitionId: "capital_contribution",
+        postingDate: new Date("2026-06-01T00:00:00.000Z"),
+        description: "Seed equity funding",
+        actorId: controller.id,
+        lines: [
+          { accountCode: "1000", side: "debit", amountCents: 100_000 },
+          { accountCode: "3000", side: "credit", amountCents: 100_000 },
+        ],
+      });
+
+      // Investing outflow: DR 1500 Equipment / CR 1000 Cash (-25,000)
+      await postJournalEntry(env.db, {
+        moduleId: miniManifest.id,
+        recordId: rec.record.id,
+        transitionId: "buy_equipment",
+        postingDate: new Date("2026-06-02T00:00:00.000Z"),
+        description: "Purchase server rack",
+        actorId: controller.id,
+        lines: [
+          { accountCode: "1500", side: "debit", amountCents: 25_000 },
+          { accountCode: "1000", side: "credit", amountCents: 25_000 },
+        ],
+      });
+
+      // Investing outflow to be reversed: DR 1510 Leasehold Improvements / CR 1000 Cash (-12,000)
+      const improvementsEntry = await postJournalEntry(env.db, {
+        moduleId: miniManifest.id,
+        recordId: rec.record.id,
+        transitionId: "buy_improvements",
+        postingDate: new Date("2026-06-03T00:00:00.000Z"),
+        description: "Erroneous leasehold charge",
+        actorId: controller.id,
+        lines: [
+          { accountCode: "1510", side: "debit", amountCents: 12_000 },
+          { accountCode: "1000", side: "credit", amountCents: 12_000 },
+        ],
+      });
+
+      // Reverse the 1510 investing entry (+12,000 in investing, netting the pair to 0)
+      await reverseJournalEntry(env.db, {
+        entryId: improvementsEntry.entry.id,
+        actor: controller,
+        reason: "Duplicate vendor charge",
+        postingDate: new Date("2026-06-04T00:00:00.000Z"),
+      });
+
+      // Operating inflow: DR 1000 Cash / CR 4000 Product Revenue (+30,000)
+      await postJournalEntry(env.db, {
+        moduleId: miniManifest.id,
+        recordId: rec.record.id,
+        transitionId: "cash_sale",
+        postingDate: new Date("2026-06-05T00:00:00.000Z"),
+        description: "Direct cash sale",
+        actorId: controller.id,
+        lines: [
+          { accountCode: "1000", side: "debit", amountCents: 30_000 },
+          { accountCode: "4000", side: "credit", amountCents: 30_000 },
+        ],
+      });
+
+      // Operating outflow via transition: DR 6100 Travel Expense / CR 1000 Cash (-4,000)
+      await executeTransition(env.db, miniManifest, {
+        recordId: rec.record.id,
+        transitionId: "reimburse",
+        actor: controller,
+        postingDate: new Date("2026-06-06T00:00:00.000Z"),
+      });
+
+      // Non-cash entry should be excluded: DR 1200 AR / CR 4000 Revenue
+      await postJournalEntry(env.db, {
+        moduleId: miniManifest.id,
+        recordId: rec.record.id,
+        transitionId: "credit_sale",
+        postingDate: new Date("2026-06-07T00:00:00.000Z"),
+        description: "Credit sale on account",
+        actorId: controller.id,
+        lines: [
+          { accountCode: "1200", side: "debit", amountCents: 15_000 },
+          { accountCode: "4000", side: "credit", amountCents: 15_000 },
+        ],
+      });
+
+      // Zero-net cash-to-cash entry on 1000 should be skipped
+      await postJournalEntry(env.db, {
+        moduleId: miniManifest.id,
+        recordId: rec.record.id,
+        transitionId: "wash_cash",
+        postingDate: new Date("2026-06-08T00:00:00.000Z"),
+        description: "Internal cash wash",
+        actorId: controller.id,
+        lines: [
+          { accountCode: "1000", side: "debit", amountCents: 5_000 },
+          { accountCode: "1000", side: "credit", amountCents: 5_000 },
+        ],
+      });
+
+      // Separate cash account activity (1010) must not leak into 1000 cash flow
+      await postJournalEntry(env.db, {
+        moduleId: miniManifest.id,
+        recordId: rec.record.id,
+        transitionId: "fund_petty_cash",
+        postingDate: new Date("2026-06-09T00:00:00.000Z"),
+        description: "Petty cash transfer",
+        actorId: controller.id,
+        lines: [
+          { accountCode: "1010", side: "debit", amountCents: 2_000 },
+          { accountCode: "1000", side: "credit", amountCents: 2_000 },
+        ],
+      });
+
+      const app = createKernelApp({
+        db: env.db,
+        manifests: [miniManifest],
+        defaultActor: employee,
+      });
+
+      const cfRes = await app.request("/api/ledger/cash-flow");
+      expect(cfRes.status).toBe(200);
+      const cf = (await cfRes.json()) as CashFlowStatement;
+
+      expect(cf.cashAccountCode).toBe("1000");
+
+      // Financing: +100,000 (3000 Owner Equity)
+      expect(cf.financingActivities).toHaveLength(1);
+      expect(cf.financingActivities[0]).toMatchObject({
+        counterAccountCode: "3000",
+        counterAccountName: "Owner Equity",
+        category: "financing",
+        amountCents: 100_000,
+      });
+      expect(cf.netFinancingCents).toBe(100_000);
+
+      // Investing: -25,000 (1500) - 12,000 (1510) + 12,000 (reversal of 1510) = -25,000
+      expect(cf.investingActivities).toHaveLength(3);
+      expect(cf.investingActivities.map((i) => [i.counterAccountCode, i.amountCents])).toEqual([
+        ["1500", -25_000],
+        ["1510", -12_000],
+        ["1510", 12_000],
+      ]);
+      expect(cf.netInvestingCents).toBe(-25_000);
+
+      // Operating: +30,000 (4000) - 4,000 (6100) - 2,000 (1010 petty cash transfer) = +24,000
+      expect(cf.operatingActivities).toHaveLength(3);
+      expect(cf.operatingActivities.map((i) => [i.counterAccountCode, i.amountCents])).toEqual([
+        ["4000", 30_000],
+        ["6100", -4_000],
+        ["1010", -2_000],
+      ]);
+      expect(cf.netOperatingCents).toBe(24_000);
+
+      // Net cash change = 24,000 - 25,000 + 100,000 = 99,000
+      expect(cf.netCashChangeCents).toBe(99_000);
+      expect(cf.endingCashCents).toBe(99_000);
+      expect(cf.balanceSheetCashCents).toBe(99_000);
+      expect(cf.reconcilesWithBalanceSheet).toBe(true);
+
+      // Query parameter ?account=1010 returns petty cash flow
+      const pettyRes = await app.request("/api/ledger/cash-flow?account=1010");
+      expect(pettyRes.status).toBe(200);
+      const pettyCf = (await pettyRes.json()) as CashFlowStatement;
+      expect(pettyCf.cashAccountCode).toBe("1010");
+      expect(pettyCf.operatingActivities).toHaveLength(1);
+      expect(pettyCf.endingCashCents).toBe(2_000);
+      expect(pettyCf.balanceSheetCashCents).toBe(2_000);
+      expect(pettyCf.reconcilesWithBalanceSheet).toBe(true);
+
+      // Embedded inside getFinancialStatements
+      const statements = await getFinancialStatements(env.db);
+      expect(statements.cashFlowStatement).toEqual(cf);
+
+      // All kernel invariants including Cash Flow Reconciliation pass
+      await assertKernelInvariants(env.db, [miniManifest]);
     } finally {
       await env.close();
     }

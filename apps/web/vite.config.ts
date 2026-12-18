@@ -59,6 +59,14 @@ export default defineConfig({
         __dirname,
         "../../packages/modules/fixed-assets/src/index.ts",
       ),
+      "@tenon/module-deferred-revenue": path.resolve(
+        __dirname,
+        "../../packages/modules/deferred-revenue/src/index.ts",
+      ),
+      "@tenon/module-vendor-credits": path.resolve(
+        __dirname,
+        "../../packages/modules/vendor-credits/src/index.ts",
+      ),
     },
   },
 });

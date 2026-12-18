@@ -5,6 +5,7 @@ import {
   CAPITAL_CONTRIBUTION_SEEDS,
   capitalContributionsManifest,
 } from "@tenon/module-capital-contributions";
+import { DEFERRED_REVENUE_SEEDS, deferredRevenueManifest } from "@tenon/module-deferred-revenue";
 import { EXPENSE_REPORT_SEEDS, expenseReportsManifest } from "@tenon/module-expense-reports";
 import { FIXED_ASSET_SEEDS, fixedAssetsManifest } from "@tenon/module-fixed-assets";
 import {
@@ -14,6 +15,7 @@ import {
 import { PAYROLL_RUN_SEEDS, payrollRunsManifest } from "@tenon/module-payroll-runs";
 import { PURCHASE_ORDER_SEEDS, purchaseOrdersManifest } from "@tenon/module-purchase-orders";
 import { SALES_INVOICE_SEEDS, salesInvoicesManifest } from "@tenon/module-sales-invoices";
+import { VENDOR_CREDIT_SEEDS, vendorCreditsManifest } from "@tenon/module-vendor-credits";
 import { createSimEnvironment } from "@tenon/sim-harness";
 
 type ConnectMiddleware = (
@@ -66,7 +68,7 @@ async function seedModuleRecords(
 
 /**
  * Boots an in-memory PGlite database + immutable @tenon/kernel Hono router
- * hosting all 7 installed vertical modules on the single shared Double-Entry GL.
+ * hosting all 9 installed vertical modules on the single shared Double-Entry GL.
  */
 export async function createKernelDevMiddleware(): Promise<ConnectMiddleware> {
   const manifests: ModuleManifest[] = [
@@ -77,6 +79,8 @@ export async function createKernelDevMiddleware(): Promise<ConnectMiddleware> {
     payrollRunsManifest,
     capitalContributionsManifest,
     fixedAssetsManifest,
+    deferredRevenueManifest,
+    vendorCreditsManifest,
   ];
   const env = await createSimEnvironment(manifests);
 
@@ -115,6 +119,16 @@ export async function createKernelDevMiddleware(): Promise<ConnectMiddleware> {
     id: "actor_payroll_clerk",
     name: "Jordan Reyes",
     roles: ["payroll_clerk"],
+  });
+  await seedModuleRecords(env.db, deferredRevenueManifest, DEFERRED_REVENUE_SEEDS, {
+    id: "actor_billing_ops",
+    name: "Devon Park",
+    roles: ["billing_ops"],
+  });
+  await seedModuleRecords(env.db, vendorCreditsManifest, VENDOR_CREDIT_SEEDS, {
+    id: "actor_ap_clerk",
+    name: "Hannah Lin",
+    roles: ["ap_clerk"],
   });
 
   const app = createKernelApp({
