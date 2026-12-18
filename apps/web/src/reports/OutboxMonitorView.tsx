@@ -29,6 +29,9 @@ export interface OutboxEventDto {
 
 export interface OutboxMonitorViewProps {
   events: readonly OutboxEventDto[];
+  onDispatchPending?: () => void;
+  isDispatching?: boolean;
+  dispatchNotice?: string | null;
 }
 
 type StatusFilter = "all" | OutboxEventStatus;
@@ -72,7 +75,12 @@ function truncateMiddle(value: string, maxLen = 22): string {
   return `${value.slice(0, keep)}...${value.slice(-keep)}`;
 }
 
-export function OutboxMonitorView({ events }: OutboxMonitorViewProps) {
+export function OutboxMonitorView({
+  events,
+  onDispatchPending,
+  isDispatching = false,
+  dispatchNotice,
+}: OutboxMonitorViewProps) {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set());
 
@@ -135,6 +143,8 @@ export function OutboxMonitorView({ events }: OutboxMonitorViewProps) {
     },
     { id: "failed", label: "Failed", count: counts.failed, dotClass: STATUS_DOT_CLASSES.failed },
   ];
+
+  const trimmedDispatchNotice = dispatchNotice?.trim() ?? "";
 
   return (
     <div className="space-y-5">
@@ -217,42 +227,69 @@ export function OutboxMonitorView({ events }: OutboxMonitorViewProps) {
             </span>
           </div>
 
-          <fieldset className="m-0 flex flex-wrap items-center gap-1.5 border-0 p-0">
-            <legend className="sr-only">Filter outbox events by status</legend>
-            {filterOptions.map((option) => {
-              const isActive = statusFilter === option.id;
-              return (
-                <button
-                  key={option.id}
-                  type="button"
-                  onClick={() => setStatusFilter(option.id)}
-                  aria-pressed={isActive}
-                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                    isActive
-                      ? "border-stone-900 bg-stone-900 text-white"
-                      : "border-stone-200 bg-white text-stone-700 hover:bg-stone-50"
-                  }`}
-                >
-                  {option.dotClass && (
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        isActive ? "bg-white/90" : option.dotClass
-                      }`}
-                    />
-                  )}
-                  <span>{option.label}</span>
-                  <span
-                    className={`font-mono text-[10px] tabular-nums ${
-                      isActive ? "text-stone-300" : "text-stone-400"
+          <div className="flex flex-wrap items-center gap-2">
+            <fieldset className="m-0 flex flex-wrap items-center gap-1.5 border-0 p-0">
+              <legend className="sr-only">Filter outbox events by status</legend>
+              {filterOptions.map((option) => {
+                const isActive = statusFilter === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    onClick={() => setStatusFilter(option.id)}
+                    aria-pressed={isActive}
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      isActive
+                        ? "border-stone-900 bg-stone-900 text-white"
+                        : "border-stone-200 bg-white text-stone-700 hover:bg-stone-50"
                     }`}
                   >
-                    {option.count}
-                  </span>
-                </button>
-              );
-            })}
-          </fieldset>
+                    {option.dotClass && (
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          isActive ? "bg-white/90" : option.dotClass
+                        }`}
+                      />
+                    )}
+                    <span>{option.label}</span>
+                    <span
+                      className={`font-mono text-[10px] tabular-nums ${
+                        isActive ? "text-stone-300" : "text-stone-400"
+                      }`}
+                    >
+                      {option.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </fieldset>
+
+            {onDispatchPending && (
+              <button
+                id="dispatch-outbox-btn"
+                type="button"
+                onClick={onDispatchPending}
+                disabled={isDispatching || counts.pending === 0}
+                className="inline-flex items-center gap-1.5 rounded-md border border-emerald-700 bg-emerald-700 px-2.5 py-1 text-[11px] font-medium text-white shadow-2xs transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:border-stone-200 disabled:bg-stone-100 disabled:text-stone-400"
+              >
+                <Send className="h-3 w-3" />
+                <span>
+                  {isDispatching ? "Dispatching..." : `Dispatch Pending (${counts.pending})`}
+                </span>
+              </button>
+            )}
+          </div>
         </div>
+
+        {trimmedDispatchNotice.length > 0 && (
+          <output
+            aria-live="polite"
+            className="flex items-center gap-2 border-b border-emerald-200/80 bg-emerald-50/70 px-5 py-2 text-xs text-emerald-800"
+          >
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+            <span>{trimmedDispatchNotice}</span>
+          </output>
+        )}
 
         {filteredEvents.length === 0 ? (
           <div className="px-5 py-10 text-center text-xs text-stone-500">
@@ -265,28 +302,28 @@ export function OutboxMonitorView({ events }: OutboxMonitorViewProps) {
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-stone-200 bg-stone-50 text-[11px] font-medium text-stone-500 uppercase">
-                  <th scope="col" className="w-9 py-2.5 pl-4 pr-1">
+                  <th scope="col" className="w-8 py-2.5 pl-3 pr-1">
                     <span className="sr-only">Inspect Payload</span>
                   </th>
-                  <th scope="col" className="px-3 py-2.5">
+                  <th scope="col" className="px-2 py-2.5 whitespace-nowrap">
                     Topic
                   </th>
-                  <th scope="col" className="px-3 py-2.5">
+                  <th scope="col" className="px-2 py-2.5 whitespace-nowrap">
                     Module / Transition
                   </th>
-                  <th scope="col" className="px-3 py-2.5">
+                  <th scope="col" className="px-2 py-2.5 whitespace-nowrap">
                     Record ID
                   </th>
-                  <th scope="col" className="px-3 py-2.5">
+                  <th scope="col" className="px-2 py-2.5 whitespace-nowrap">
                     Idempotency Key
                   </th>
-                  <th scope="col" className="px-3 py-2.5">
+                  <th scope="col" className="px-2 py-2.5 whitespace-nowrap">
                     Status
                   </th>
-                  <th scope="col" className="px-3 py-2.5 text-right">
+                  <th scope="col" className="px-2 py-2.5 text-right whitespace-nowrap">
                     Attempts
                   </th>
-                  <th scope="col" className="py-2.5 pl-3 pr-5 text-right">
+                  <th scope="col" className="py-2.5 pl-2 pr-4 text-right whitespace-nowrap">
                     Created
                   </th>
                 </tr>
@@ -301,7 +338,7 @@ export function OutboxMonitorView({ events }: OutboxMonitorViewProps) {
                           isExpanded ? "bg-stone-50/90" : "hover:bg-stone-50/70"
                         }`}
                       >
-                        <td className="py-3 pl-4 pr-1 align-middle">
+                        <td className="py-2.5 pl-3 pr-1 align-middle">
                           <button
                             type="button"
                             onClick={() => toggleExpanded(event.id)}
@@ -316,33 +353,37 @@ export function OutboxMonitorView({ events }: OutboxMonitorViewProps) {
                             )}
                           </button>
                         </td>
-                        <td className="px-3 py-3 align-middle">
+                        <td className="px-2 py-2.5 align-middle">
                           <button
                             type="button"
                             onClick={() => toggleExpanded(event.id)}
-                            className="text-left font-mono text-[11px] font-medium text-stone-900 hover:underline"
+                            title={event.topic}
+                            className="block max-w-[165px] truncate text-left font-mono text-[11px] font-medium text-stone-900 hover:underline"
                           >
                             {event.topic}
                           </button>
                         </td>
-                        <td className="px-3 py-3 align-middle font-mono text-[11px]">
+                        <td
+                          className="max-w-[165px] truncate px-2 py-2.5 align-middle font-mono text-[11px]"
+                          title={`${event.moduleId} / ${event.transitionId}`}
+                        >
                           <span className="font-medium text-stone-800">{event.moduleId}</span>
                           <span className="mx-1 text-stone-300">/</span>
                           <span className="text-stone-600">{event.transitionId}</span>
                         </td>
                         <td
-                          className="px-3 py-3 align-middle font-mono text-[11px] text-stone-600"
+                          className="px-2 py-2.5 align-middle font-mono text-[11px] whitespace-nowrap text-stone-600"
                           title={event.recordId}
                         >
-                          {truncateMiddle(event.recordId, 18)}
+                          {truncateMiddle(event.recordId, 14)}
                         </td>
                         <td
-                          className="px-3 py-3 align-middle font-mono text-[11px] text-stone-500"
+                          className="max-w-[140px] truncate px-2 py-2.5 align-middle font-mono text-[11px] text-stone-500"
                           title={event.idempotencyKey}
                         >
-                          {truncateMiddle(event.idempotencyKey, 24)}
+                          {event.idempotencyKey}
                         </td>
-                        <td className="px-3 py-3 align-middle">
+                        <td className="px-2 py-2.5 align-middle">
                           <span
                             className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-0.5 text-[11px] font-medium tracking-tight ${STATUS_BADGE_CLASSES[event.status]}`}
                           >
@@ -352,11 +393,11 @@ export function OutboxMonitorView({ events }: OutboxMonitorViewProps) {
                             {STATUS_LABELS[event.status]}
                           </span>
                         </td>
-                        <td className="px-3 py-3 text-right align-middle font-mono text-[11px] text-stone-700 tabular-nums">
+                        <td className="px-2 py-2.5 text-right align-middle font-mono text-[11px] text-stone-700 tabular-nums">
                           {event.attempts}
                         </td>
                         <td
-                          className="py-3 pl-3 pr-5 text-right align-middle font-mono text-[11px] whitespace-nowrap text-stone-500 tabular-nums"
+                          className="py-2.5 pl-2 pr-4 text-right align-middle font-mono text-[11px] whitespace-nowrap text-stone-500 tabular-nums"
                           title={event.createdAt}
                         >
                           {formatTimestamp(event.createdAt)}

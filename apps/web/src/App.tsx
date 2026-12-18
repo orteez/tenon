@@ -16,6 +16,7 @@ import {
   FlaskConical,
   Lock,
   LockOpen,
+  RotateCcw,
   Shield,
   UserCheck,
 } from "lucide-react";
@@ -24,6 +25,7 @@ import {
   type ActorIdentity,
   ApiError,
   createModuleRecord,
+  dispatchOutboxApi,
   fetchFinancialStatements,
   fetchJournalEntries,
   fetchModuleRecords,
@@ -32,6 +34,7 @@ import {
   fetchPeriods,
   fetchRecordDetail,
   fetchTrialBalance,
+  reverseJournalEntryApi,
   triggerTransition,
   updateModuleRecord,
   updatePeriodStatus,
@@ -231,6 +234,11 @@ export function App() {
     },
   });
 
+  const [dispatchNotice, setDispatchNotice] = useState<string | null>(null);
+  const [reversingEntryId, setReversingEntryId] = useState<string | null>(null);
+  const [reversalReason, setReversalReason] = useState("");
+  const [ledgerNotice, setLedgerNotice] = useState<string | null>(null);
+
   const periodMutation = useMutation({
     mutationFn: async (nextStatus: "open" | "locked") => {
       if (!primaryPeriod) throw new Error("No fiscal period");
@@ -239,6 +247,33 @@ export function App() {
     onSuccess: async () => {
       setKernelError(null);
       await invalidateAll();
+    },
+  });
+
+  const dispatchOutboxMutation = useMutation({
+    mutationFn: async () => dispatchOutboxApi(activeActor),
+    onSuccess: async (res) => {
+      setDispatchNotice(
+        `Dispatched ${res.dispatched} event${res.dispatched === 1 ? "" : "s"} (${res.failed} failed, ${res.scanned} scanned).`,
+      );
+      await invalidateAll();
+    },
+    onError: (err) => {
+      setDispatchNotice(err instanceof ApiError ? `[${err.code}] ${err.message}` : String(err));
+    },
+  });
+
+  const reverseEntryMutation = useMutation({
+    mutationFn: async (input: { entryId: string; reason: string }) =>
+      reverseJournalEntryApi(input.entryId, input.reason, activeActor),
+    onSuccess: async () => {
+      setReversingEntryId(null);
+      setReversalReason("");
+      setLedgerNotice(null);
+      await invalidateAll();
+    },
+    onError: (err) => {
+      setLedgerNotice(err instanceof ApiError ? `[${err.code}] ${err.message}` : String(err));
     },
   });
 
@@ -418,7 +453,7 @@ export function App() {
               {activeView === "ledger"
                 ? "Immutable kernel trial balance and balanced journal entries across all modules"
                 : activeView === "statements"
-                  ? "Live Income Statement (P&L) and Balance Sheet verifying Assets = Liabilities + Equity + Net Income"
+                  ? "Live P&L and Balance Sheet — Assets = Liabilities + Equity + Net Income"
                   : activeView === "outbox"
                     ? "Atomic pg-boss transition events written inside every kernel state-machine transaction"
                     : activeView === "studio"
@@ -629,47 +664,131 @@ export function App() {
               </div>
 
               <div className="rounded-xl border border-stone-200 bg-white shadow-2xs">
-                <div className="border-b border-stone-200 px-5 py-3.5">
+                <div className="flex items-center justify-between border-b border-stone-200 px-5 py-3.5">
                   <h2 className="text-xs font-semibold tracking-wider text-stone-700 uppercase">
                     Posted Journal Entries ({journalEntriesQuery.data?.length ?? 0})
                   </h2>
+                  <span className="font-mono text-[11px] text-stone-400">
+                    Append-only · corrections via immutable reversing entries
+                  </span>
                 </div>
+                {ledgerNotice && (
+                  <div className="border-b border-rose-200 bg-rose-50 px-5 py-2.5 font-mono text-xs text-rose-800">
+                    {ledgerNotice}
+                  </div>
+                )}
                 <div className="divide-y divide-stone-100">
-                  {(journalEntriesQuery.data ?? []).map((je) => (
-                    <div key={je.entry.id} className="px-5 py-3.5 text-xs">
-                      <div className="flex items-center justify-between">
-                        <div className="font-medium text-stone-900">{je.entry.description}</div>
-                        <div className="font-mono text-[11px] text-stone-400">
-                          {je.entry.moduleId} · {je.entry.transitionId} · {je.entry.id.slice(0, 14)}
-                        </div>
-                      </div>
-                      <div className="mt-2 space-y-1">
-                        {je.lines.map((line) => (
-                          <div
-                            key={line.id}
-                            className="flex items-center justify-between font-mono text-[11px]"
-                          >
-                            <span className="text-stone-600">
-                              <span
-                                className={`mr-2 inline-block w-6 rounded px-1 text-center text-[10px] font-semibold ${
-                                  line.side === "debit"
-                                    ? "bg-sky-100 text-sky-800"
-                                    : "bg-emerald-100 text-emerald-800"
-                                }`}
-                              >
-                                {line.side === "debit" ? "DR" : "CR"}
+                  {(() => {
+                    const entries = journalEntriesQuery.data ?? [];
+                    const reversedIds = new Set(
+                      entries
+                        .map((item) => item.entry.reversedEntryId)
+                        .filter((id): id is string => Boolean(id)),
+                    );
+                    return entries.map((je) => {
+                      const isReversed = reversedIds.has(je.entry.id);
+                      const isReversal = Boolean(je.entry.reversedEntryId);
+                      const isFormOpen = reversingEntryId === je.entry.id;
+
+                      return (
+                        <div key={je.entry.id} className="px-5 py-3.5 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 font-medium text-stone-900">
+                              <span>{je.entry.description}</span>
+                              {isReversal && (
+                                <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-900">
+                                  REVERSAL
+                                </span>
+                              )}
+                              {isReversed && (
+                                <span className="rounded bg-stone-200 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-stone-700">
+                                  REVERSED
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2.5">
+                              <span className="font-mono text-[11px] text-stone-400">
+                                {je.entry.moduleId} · {je.entry.transitionId} ·{" "}
+                                {je.entry.id.slice(0, 14)}
                               </span>
-                              Account {line.accountCode}
-                              {line.memo ? ` — ${line.memo}` : ""}
-                            </span>
-                            <span className="font-semibold text-stone-900 tabular-nums">
-                              {formatMoneyCents(line.amountCents)}
-                            </span>
+                              {!isReversed && !isReversal && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setReversingEntryId(isFormOpen ? null : je.entry.id);
+                                    setReversalReason("");
+                                    setLedgerNotice(null);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded border border-stone-200 bg-white px-2 py-0.5 text-[11px] font-medium text-stone-600 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-900"
+                                >
+                                  <RotateCcw className="h-3 w-3" />
+                                  Reverse
+                                </button>
+                              )}
+                            </div>
                           </div>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
+
+                          {isFormOpen && (
+                            <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-md border border-amber-200 bg-amber-50/60 p-2.5">
+                              <input
+                                type="text"
+                                value={reversalReason}
+                                onChange={(e) => setReversalReason(e.target.value)}
+                                placeholder="Audit reason for immutable reversing entry..."
+                                className="min-w-[240px] flex-1 rounded border border-amber-300 bg-white px-2.5 py-1 text-xs text-stone-900 focus:border-stone-900 focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                disabled={reverseEntryMutation.isPending}
+                                onClick={() =>
+                                  reverseEntryMutation.mutate({
+                                    entryId: je.entry.id,
+                                    reason: reversalReason,
+                                  })
+                                }
+                                className="rounded bg-stone-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-stone-800 disabled:opacity-50"
+                              >
+                                Post Reversal
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setReversingEntryId(null)}
+                                className="rounded border border-stone-300 bg-white px-2 py-1 text-xs text-stone-600 hover:bg-stone-100"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          )}
+
+                          <div className="mt-2 space-y-1">
+                            {je.lines.map((line) => (
+                              <div
+                                key={line.id}
+                                className="flex items-center justify-between font-mono text-[11px]"
+                              >
+                                <span className="text-stone-600">
+                                  <span
+                                    className={`mr-2 inline-block w-6 rounded px-1 text-center text-[10px] font-semibold ${
+                                      line.side === "debit"
+                                        ? "bg-sky-100 text-sky-800"
+                                        : "bg-emerald-100 text-emerald-800"
+                                    }`}
+                                  >
+                                    {line.side === "debit" ? "DR" : "CR"}
+                                  </span>
+                                  Account {line.accountCode}
+                                  {line.memo ? ` — ${line.memo}` : ""}
+                                </span>
+                                <span className="font-semibold text-stone-900 tabular-nums">
+                                  {formatMoneyCents(line.amountCents)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    });
+                  })()}
                 </div>
               </div>
             </div>
@@ -712,7 +831,14 @@ export function App() {
                 Loading live financial statements from kernel...
               </div>
             ))}
-          {activeView === "outbox" && <OutboxMonitorView events={outboxQuery.data ?? []} />}
+          {activeView === "outbox" && (
+            <OutboxMonitorView
+              events={outboxQuery.data ?? []}
+              onDispatchPending={() => dispatchOutboxMutation.mutate()}
+              isDispatching={dispatchOutboxMutation.isPending}
+              dispatchNotice={dispatchNotice}
+            />
+          )}
           {activeView === "studio" && manifests.length > 0 && (
             <FactoryStudio manifests={manifests} />
           )}

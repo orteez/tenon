@@ -7,7 +7,12 @@ import {
   seedChartOfAccounts,
 } from "@tenon/kernel";
 import type { ModuleManifest, RecordData, RecordLines } from "@tenon/manifest-sdk";
+import {
+  CAPITAL_CONTRIBUTION_SEEDS,
+  capitalContributionsManifest,
+} from "@tenon/module-capital-contributions";
 import { EXPENSE_REPORT_SEEDS, expenseReportsManifest } from "@tenon/module-expense-reports";
+import { FIXED_ASSET_SEEDS, fixedAssetsManifest } from "@tenon/module-fixed-assets";
 import {
   INVENTORY_ADJUSTMENT_SEEDS,
   inventoryAdjustmentsManifest,
@@ -189,6 +194,24 @@ export function createDefaultModuleRegistry(
         id: "actor_payroll_clerk",
         name: "Jordan Reyes",
         roles: ["payroll_clerk"],
+      },
+    },
+    {
+      manifest: capitalContributionsManifest,
+      seeds: CAPITAL_CONTRIBUTION_SEEDS,
+      seedCreator: {
+        id: "actor_legal_counsel",
+        name: "claire_legal",
+        roles: ["legal_counsel"],
+      },
+    },
+    {
+      manifest: fixedAssetsManifest,
+      seeds: FIXED_ASSET_SEEDS,
+      seedCreator: {
+        id: "actor_asset_custodian",
+        name: "sam_custodian",
+        roles: ["asset_custodian"],
       },
     },
     ...extraModules,

@@ -14,6 +14,8 @@ This directory holds versioned Architecture Decision Records for **tenon**. Beca
 | [0006](./0006-multi-surface-shells-and-factory-studio.md) | Multi-Surface Shells & Interactive Factory Studio | `1.0.0` | Accepted | 2026-12-17 |
 | [0007](./0007-transactional-outbox-pg-boss-and-financial-statements.md) | Transactional Outbox (`pg-boss`) & Live Financial Statements | `1.0.0` | Accepted | 2026-12-18 |
 | [0008](./0008-module-factory-cli-and-standalone-api.md) | Module Factory CLI (`@tenon/cli`) & Standalone API Runtime (`@tenon/api`) | `1.0.0` | Accepted | 2026-12-18 |
+| [0009](./0009-immutable-reversals-and-period-close.md) | Immutable Reversing Entries & Permanent Period-End Close | `1.0.0` | Accepted | 2026-12-18 |
+| [0010](./0010-production-postgres-pg-boss-and-release-governance.md) | Production PostgreSQL / `pg-boss` Runtime & Open-Source Release Governance | `1.0.0` | Accepted | 2026-12-18 |
 
 ## Versioning & Lifecycle Policy
 

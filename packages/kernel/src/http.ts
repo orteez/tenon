@@ -13,12 +13,19 @@ import {
 } from "./engine.js";
 import { KernelError, ValidationError } from "./errors.js";
 import {
+  closeFiscalPeriod,
   getTrialBalance,
   listFiscalPeriods,
   listJournalEntries,
+  reverseJournalEntry,
   setFiscalPeriodStatus,
 } from "./ledger.js";
-import { listOutboxEvents } from "./outbox.js";
+import {
+  type PgBossLike,
+  createInMemoryPgBoss,
+  dispatchPendingOutboxEvents,
+  listOutboxEvents,
+} from "./outbox.js";
 import type { Actor } from "./rbac.js";
 import { getFinancialStatements } from "./reports.js";
 import type { OutboxEventStatus } from "./schema.js";
@@ -27,6 +34,7 @@ export interface KernelAppOptions {
   db: KernelDatabase;
   manifests: readonly ModuleManifest[];
   defaultActor?: Actor;
+  boss?: PgBossLike;
 }
 
 const CreateRecordBodySchema = z.object({
@@ -52,6 +60,30 @@ const UpdatePeriodBodySchema = z.object({
   status: z.enum(["open", "locked", "closed"]),
   reason: z.string().optional(),
 });
+
+const ReverseEntryBodySchema = z.object({
+  reason: z.string(),
+  postingDate: z.string().datetime().optional(),
+});
+
+const ClosePeriodBodySchema = z.object({
+  reason: z.string().optional(),
+});
+
+const DispatchOutboxBodySchema = z.object({
+  batchSize: z.number().int().positive().optional(),
+});
+
+function parseOptionalJsonBody(rawBody: string): unknown {
+  if (rawBody.trim().length === 0) {
+    return {};
+  }
+  try {
+    return JSON.parse(rawBody);
+  } catch {
+    throw new ValidationError("Malformed JSON request body");
+  }
+}
 
 function parseActorFromHeaders(headers: Headers, defaultActor: Actor): Actor {
   const actorId = headers.get("x-tenon-actor-id");
@@ -80,6 +112,7 @@ function parseActorFromHeaders(headers: Headers, defaultActor: Actor): Actor {
 export function createKernelApp(options: KernelAppOptions): Hono {
   const app = new Hono();
   const manifestMap = new Map(options.manifests.map((m) => [m.id, m]));
+  const boss: PgBossLike = options.boss ?? createInMemoryPgBoss().boss;
   const defaultActor: Actor = options.defaultActor ?? {
     id: "system",
     name: "System",
@@ -218,6 +251,22 @@ export function createKernelApp(options: KernelAppOptions): Hono {
     return c.json({ entries });
   });
 
+  app.post("/api/ledger/entries/:entryId/reverse", async (c) => {
+    const actor = parseActorFromHeaders(c.req.raw.headers, defaultActor);
+    const parsedJson = parseOptionalJsonBody(await c.req.text());
+    const body = ReverseEntryBodySchema.safeParse(parsedJson);
+    if (!body.success) {
+      throw new ValidationError("Invalid reversal payload", { issues: body.error.issues });
+    }
+    const result = await reverseJournalEntry(options.db, {
+      entryId: c.req.param("entryId"),
+      actor,
+      reason: body.data.reason,
+      postingDate: body.data.postingDate ? new Date(body.data.postingDate) : undefined,
+    });
+    return c.json(result, 201);
+  });
+
   app.get("/api/outbox", async (c) => {
     const rawStatus = c.req.query("status");
     const rawLimit = c.req.query("limit");
@@ -243,6 +292,20 @@ export function createKernelApp(options: KernelAppOptions): Hono {
     return c.json({ events });
   });
 
+  app.post("/api/outbox/dispatch", async (c) => {
+    const parsedJson = parseOptionalJsonBody(await c.req.text());
+    const body = DispatchOutboxBodySchema.safeParse(parsedJson);
+    if (!body.success) {
+      throw new ValidationError("Invalid outbox dispatch payload", { issues: body.error.issues });
+    }
+    const result = await dispatchPendingOutboxEvents(
+      options.db,
+      boss,
+      body.data.batchSize !== undefined ? { batchSize: body.data.batchSize } : undefined,
+    );
+    return c.json(result);
+  });
+
   app.get("/api/periods", async (c) => {
     const periods = await listFiscalPeriods(options.db);
     return c.json({ periods });
@@ -262,6 +325,23 @@ export function createKernelApp(options: KernelAppOptions): Hono {
       body.data.reason,
     );
     return c.json({ period });
+  });
+
+  app.post("/api/periods/:periodId/close", async (c) => {
+    const actor = parseActorFromHeaders(c.req.raw.headers, defaultActor);
+    const parsedJson = parseOptionalJsonBody(await c.req.text());
+    const body = ClosePeriodBodySchema.safeParse(parsedJson);
+    if (!body.success) {
+      throw new ValidationError("Invalid fiscal period close payload", {
+        issues: body.error.issues,
+      });
+    }
+    const result = await closeFiscalPeriod(options.db, {
+      periodId: c.req.param("periodId"),
+      actor,
+      reason: body.data.reason,
+    });
+    return c.json(result);
   });
 
   return app;

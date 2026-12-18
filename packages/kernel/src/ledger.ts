@@ -4,20 +4,25 @@ import { and, desc, eq, gte, inArray, lte } from "drizzle-orm";
 import type { KernelDatabase, KernelExecutor } from "./db.js";
 import {
   AccountNotFoundError,
+  InvalidStateTransitionError,
   PeriodLockedError,
+  RecordNotFoundError,
   UnbalancedLedgerError,
   ValidationError,
 } from "./errors.js";
-import type { Actor } from "./rbac.js";
+import { type Actor, assertActorHasRole } from "./rbac.js";
 import {
+  type AuditLogRow,
   type FiscalPeriodRow,
   type JournalEntryRow,
   type JournalLineRow,
+  type OutboxEventRow,
   accounts,
   auditLogs,
   fiscalPeriods,
   journalEntries,
   journalLines,
+  outboxEvents,
 } from "./schema.js";
 
 export interface JournalLineInput {
@@ -35,12 +40,40 @@ export interface PostJournalEntryInput {
   description: string;
   actorId: string;
   idempotencyKey?: string;
+  reversedEntryId?: string;
   lines: JournalLineInput[];
 }
 
 export interface PostedJournalEntry {
   entry: JournalEntryRow;
   lines: JournalLineRow[];
+}
+
+export interface ReverseJournalEntryInput {
+  entryId: string;
+  actor: Actor;
+  reason: string;
+  postingDate?: Date;
+}
+
+export interface ReverseJournalEntryResult {
+  originalEntryId: string;
+  reversingEntry: PostedJournalEntry;
+  auditLog: AuditLogRow;
+  outboxEvent: OutboxEventRow;
+}
+
+export interface CloseFiscalPeriodInput {
+  periodId: string;
+  actor: Actor;
+  reason?: string;
+}
+
+export interface CloseFiscalPeriodResult {
+  period: FiscalPeriodRow;
+  closingEntry: PostedJournalEntry | null;
+  auditLog: AuditLogRow;
+  outboxEvent: OutboxEventRow;
 }
 
 export interface TrialBalanceAccount {
@@ -136,6 +169,16 @@ export async function setFiscalPeriodStatus(
     const current = existing[0];
     if (!current) {
       throw new ValidationError(`Fiscal period "${periodId}" not found`);
+    }
+    if (current.status === "closed" && status !== "closed") {
+      throw new PeriodLockedError(
+        `Closed fiscal period cannot be reopened (period "${periodId}")`,
+        {
+          periodId,
+          currentStatus: current.status,
+          requestedStatus: status,
+        },
+      );
     }
 
     const now = new Date();
@@ -304,6 +347,7 @@ export async function postJournalEntry(
       description: input.description,
       actorId: input.actorId,
       idempotencyKey: input.idempotencyKey ?? null,
+      reversedEntryId: input.reversedEntryId ?? null,
     })
     .returning();
 
@@ -417,4 +461,339 @@ export async function getTrialBalance(db: KernelExecutor): Promise<TrialBalance>
     totalCreditCents,
     isBalanced: totalDebitCents === totalCreditCents,
   };
+}
+
+const RETAINED_EARNINGS_ACCOUNT: AccountDefinition = {
+  code: "3100",
+  name: "Retained Earnings",
+  type: "equity",
+  normalBalance: "credit",
+};
+
+/**
+ * Atomically posts an immutable reversing journal entry that mirrors every debit/credit line
+ * of an existing posted journal entry, writes a "reversal" audit log, and enqueues an outbox event.
+ */
+export async function reverseJournalEntry(
+  db: KernelDatabase,
+  input: ReverseJournalEntryInput,
+): Promise<ReverseJournalEntryResult> {
+  assertActorHasRole(input.actor, ["finance_manager", "controller", "accountant"], {
+    action: "kernel:ledger:reverse",
+    moduleId: "kernel:ledger",
+  });
+
+  const trimmedReason = input.reason.trim();
+  if (trimmedReason.length === 0) {
+    throw new ValidationError("Reversing a journal entry requires a non-empty reason", {
+      entryId: input.entryId,
+    });
+  }
+
+  return db.transaction(async (tx) => {
+    const originalRows = await tx
+      .select()
+      .from(journalEntries)
+      .where(eq(journalEntries.id, input.entryId))
+      .limit(1);
+    const original = originalRows[0];
+    if (!original) {
+      throw new RecordNotFoundError(`Journal entry "${input.entryId}" not found`, {
+        entryId: input.entryId,
+      });
+    }
+
+    const existingReversals = await tx
+      .select()
+      .from(journalEntries)
+      .where(eq(journalEntries.reversedEntryId, original.id))
+      .limit(1);
+    const alreadyReversed = existingReversals[0];
+    if (alreadyReversed) {
+      throw new InvalidStateTransitionError(
+        `Journal entry has already been reversed (reversing entry "${alreadyReversed.id}")`,
+        {
+          entryId: original.id,
+          reversingEntryId: alreadyReversed.id,
+        },
+      );
+    }
+
+    const originalLines = await tx
+      .select()
+      .from(journalLines)
+      .where(eq(journalLines.journalEntryId, original.id));
+
+    const mirroredLines: JournalLineInput[] = originalLines.map((line) => ({
+      accountCode: line.accountCode,
+      side: line.side === "debit" ? "credit" : "debit",
+      amountCents: line.amountCents,
+      memo: `Reversal: ${line.memo ?? original.description}`,
+    }));
+
+    const now = new Date();
+    const postingDate = input.postingDate ?? now;
+
+    const reversingEntry = await postJournalEntry(tx, {
+      moduleId: "kernel:ledger",
+      recordId: original.id,
+      transitionId: "reverse",
+      postingDate,
+      description: `Reversal: ${original.description}`,
+      actorId: input.actor.id,
+      idempotencyKey: `rev_je_${original.id}`,
+      reversedEntryId: original.id,
+      lines: mirroredLines,
+    });
+
+    const auditInserted = await tx
+      .insert(auditLogs)
+      .values({
+        id: `aud_${crypto.randomUUID()}`,
+        moduleId: "kernel:ledger",
+        recordId: original.id,
+        action: "reversal",
+        transitionId: "reverse",
+        fromState: null,
+        toState: null,
+        actorId: input.actor.id,
+        actorRoles: input.actor.roles,
+        reason: trimmedReason,
+        diff: {
+          reversedEntryId: { before: null, after: original.id },
+          reversingEntryId: { before: null, after: reversingEntry.entry.id },
+        },
+        journalEntryId: reversingEntry.entry.id,
+        createdAt: now,
+      })
+      .returning();
+
+    const auditLog = auditInserted[0];
+    if (!auditLog) {
+      throw new ValidationError("Failed to record reversal audit log");
+    }
+
+    const outboxInserted = await tx
+      .insert(outboxEvents)
+      .values({
+        id: `out_${crypto.randomUUID()}`,
+        topic: "tenon.ledger.reversed",
+        moduleId: "kernel:ledger",
+        recordId: original.id,
+        transitionId: "reverse",
+        auditLogId: auditLog.id,
+        payload: {
+          originalEntryId: original.id,
+          reversingEntryId: reversingEntry.entry.id,
+          originalModuleId: original.moduleId,
+          originalRecordId: original.recordId,
+          actorId: input.actor.id,
+          reason: trimmedReason,
+          postingDate: postingDate.toISOString(),
+        },
+        idempotencyKey: `rev_${original.id}`,
+        status: "pending",
+        attempts: 0,
+        createdAt: now,
+      })
+      .returning();
+
+    const outboxEvent = outboxInserted[0];
+    if (!outboxEvent) {
+      throw new ValidationError("Failed to record reversal outbox event");
+    }
+
+    return {
+      originalEntryId: original.id,
+      reversingEntry,
+      auditLog,
+      outboxEvent,
+    };
+  });
+}
+
+/**
+ * Permanently closes a fiscal period by posting a balanced period-end closing entry
+ * that zeroes all non-zero revenue and expense accounts into 3100 Retained Earnings,
+ * sealing the period as "closed", and writing audit + outbox records atomically.
+ */
+export async function closeFiscalPeriod(
+  db: KernelDatabase,
+  input: CloseFiscalPeriodInput,
+): Promise<CloseFiscalPeriodResult> {
+  assertActorHasRole(input.actor, ["finance_manager", "controller"], {
+    action: "kernel:fiscal_periods:close",
+    moduleId: "kernel:fiscal_periods",
+  });
+
+  return db.transaction(async (tx) => {
+    const existingRows = await tx
+      .select()
+      .from(fiscalPeriods)
+      .where(eq(fiscalPeriods.id, input.periodId))
+      .limit(1);
+    const current = existingRows[0];
+    if (!current) {
+      throw new RecordNotFoundError(`Fiscal period "${input.periodId}" not found`, {
+        periodId: input.periodId,
+      });
+    }
+    if (current.status === "closed") {
+      throw new PeriodLockedError(`Fiscal period "${input.periodId}" is already closed`, {
+        periodId: input.periodId,
+        periodStatus: current.status,
+      });
+    }
+
+    const trialBalance = await getTrialBalance(tx);
+    const closingLines: JournalLineInput[] = [];
+    let totalClosingDebits = 0;
+    let totalClosingCredits = 0;
+
+    for (const acct of trialBalance.accounts) {
+      if (acct.type !== "revenue" && acct.type !== "expense") {
+        continue;
+      }
+      const netCredit = acct.creditCents - acct.debitCents;
+      if (netCredit > 0) {
+        closingLines.push({
+          accountCode: acct.code,
+          side: "debit",
+          amountCents: netCredit,
+          memo: `Period close (${current.name}): zero ${acct.name}`,
+        });
+        totalClosingDebits += netCredit;
+      } else if (netCredit < 0) {
+        const netDebit = -netCredit;
+        closingLines.push({
+          accountCode: acct.code,
+          side: "credit",
+          amountCents: netDebit,
+          memo: `Period close (${current.name}): zero ${acct.name}`,
+        });
+        totalClosingCredits += netDebit;
+      }
+    }
+
+    const netIncomeCents = totalClosingDebits - totalClosingCredits;
+    const now = new Date();
+    let closingEntry: PostedJournalEntry | null = null;
+
+    if (closingLines.length > 0) {
+      await seedChartOfAccounts(tx, [RETAINED_EARNINGS_ACCOUNT]);
+
+      if (netIncomeCents > 0) {
+        closingLines.push({
+          accountCode: RETAINED_EARNINGS_ACCOUNT.code,
+          side: "credit",
+          amountCents: netIncomeCents,
+          memo: `Period close (${current.name}): transfer Net Income to Retained Earnings`,
+        });
+      } else if (netIncomeCents < 0) {
+        closingLines.push({
+          accountCode: RETAINED_EARNINGS_ACCOUNT.code,
+          side: "debit",
+          amountCents: -netIncomeCents,
+          memo: `Period close (${current.name}): transfer Net Loss to Retained Earnings`,
+        });
+      }
+
+      if (current.status === "locked") {
+        await tx
+          .update(fiscalPeriods)
+          .set({ status: "open" })
+          .where(eq(fiscalPeriods.id, input.periodId));
+      }
+
+      closingEntry = await postJournalEntry(tx, {
+        moduleId: "kernel:fiscal_periods",
+        recordId: input.periodId,
+        transitionId: "period_close",
+        postingDate: current.endDate,
+        description: `Period-end closing entry for ${current.name}`,
+        actorId: input.actor.id,
+        idempotencyKey: `close_je_${input.periodId}`,
+        lines: closingLines,
+      });
+    }
+
+    const updatedRows = await tx
+      .update(fiscalPeriods)
+      .set({
+        status: "closed",
+        lockedBy: input.actor.id,
+        lockedAt: now,
+      })
+      .where(eq(fiscalPeriods.id, input.periodId))
+      .returning();
+
+    const period = updatedRows[0];
+    if (!period) {
+      throw new ValidationError(`Failed to close fiscal period "${input.periodId}"`);
+    }
+
+    const trimmedReason = input.reason?.trim() || null;
+
+    const auditInserted = await tx
+      .insert(auditLogs)
+      .values({
+        id: `aud_${crypto.randomUUID()}`,
+        moduleId: "kernel:fiscal_periods",
+        recordId: input.periodId,
+        action: "period_close",
+        transitionId: "period_close",
+        fromState: current.status,
+        toState: "closed",
+        actorId: input.actor.id,
+        actorRoles: input.actor.roles,
+        reason: trimmedReason,
+        diff: { status: { before: current.status, after: "closed" } },
+        journalEntryId: closingEntry?.entry.id ?? null,
+        createdAt: now,
+      })
+      .returning();
+
+    const auditLog = auditInserted[0];
+    if (!auditLog) {
+      throw new ValidationError("Failed to record period close audit log");
+    }
+
+    const outboxInserted = await tx
+      .insert(outboxEvents)
+      .values({
+        id: `out_${crypto.randomUUID()}`,
+        topic: "tenon.period.closed",
+        moduleId: "kernel:fiscal_periods",
+        recordId: input.periodId,
+        transitionId: "period_close",
+        auditLogId: auditLog.id,
+        payload: {
+          periodId: input.periodId,
+          periodName: current.name,
+          fromStatus: current.status,
+          toStatus: "closed",
+          actorId: input.actor.id,
+          reason: trimmedReason,
+          closingEntryId: closingEntry?.entry.id ?? null,
+          netIncomeCents,
+        },
+        idempotencyKey: `close_${input.periodId}`,
+        status: "pending",
+        attempts: 0,
+        createdAt: now,
+      })
+      .returning();
+
+    const outboxEvent = outboxInserted[0];
+    if (!outboxEvent) {
+      throw new ValidationError("Failed to record period close outbox event");
+    }
+
+    return {
+      period,
+      closingEntry,
+      auditLog,
+      outboxEvent,
+    };
+  });
 }

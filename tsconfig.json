@@ -30,6 +30,10 @@
       ],
       "@tenon/module-expense-reports": ["packages/modules/expense-reports/src/index.ts"],
       "@tenon/module-payroll-runs": ["packages/modules/payroll-runs/src/index.ts"],
+      "@tenon/module-capital-contributions": [
+        "packages/modules/capital-contributions/src/index.ts"
+      ],
+      "@tenon/module-fixed-assets": ["packages/modules/fixed-assets/src/index.ts"],
       "@tenon/api": ["apps/api/src/index.ts"],
       "@tenon/desktop": ["apps/desktop/src/index.ts"],
       "@tenon/mobile": ["apps/mobile/src/index.ts"]

@@ -1,7 +1,12 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createKernelApp, createRecord, executeTransition } from "@tenon/kernel";
 import type { ModuleManifest, RecordData, RecordLines } from "@tenon/manifest-sdk";
+import {
+  CAPITAL_CONTRIBUTION_SEEDS,
+  capitalContributionsManifest,
+} from "@tenon/module-capital-contributions";
 import { EXPENSE_REPORT_SEEDS, expenseReportsManifest } from "@tenon/module-expense-reports";
+import { FIXED_ASSET_SEEDS, fixedAssetsManifest } from "@tenon/module-fixed-assets";
 import {
   INVENTORY_ADJUSTMENT_SEEDS,
   inventoryAdjustmentsManifest,
@@ -61,7 +66,7 @@ async function seedModuleRecords(
 
 /**
  * Boots an in-memory PGlite database + immutable @tenon/kernel Hono router
- * hosting all 5 installed vertical modules on the single shared Double-Entry GL.
+ * hosting all 7 installed vertical modules on the single shared Double-Entry GL.
  */
 export async function createKernelDevMiddleware(): Promise<ConnectMiddleware> {
   const manifests: ModuleManifest[] = [
@@ -70,9 +75,22 @@ export async function createKernelDevMiddleware(): Promise<ConnectMiddleware> {
     inventoryAdjustmentsManifest,
     expenseReportsManifest,
     payrollRunsManifest,
+    capitalContributionsManifest,
+    fixedAssetsManifest,
   ];
   const env = await createSimEnvironment(manifests);
 
+  // Seed opening equity capitalization first so Cash and Equity start healthy
+  await seedModuleRecords(env.db, capitalContributionsManifest, CAPITAL_CONTRIBUTION_SEEDS, {
+    id: "actor_legal_counsel",
+    name: "Claire Novak",
+    roles: ["legal_counsel"],
+  });
+  await seedModuleRecords(env.db, fixedAssetsManifest, FIXED_ASSET_SEEDS, {
+    id: "actor_asset_custodian",
+    name: "Sam Patel",
+    roles: ["asset_custodian"],
+  });
   await seedModuleRecords(env.db, purchaseOrdersManifest, PURCHASE_ORDER_SEEDS, {
     id: "actor_buyer",
     name: "Marcus Chen",

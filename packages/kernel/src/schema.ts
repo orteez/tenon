@@ -42,6 +42,7 @@ export const journalEntries = pgTable(
     description: text("description").notNull(),
     actorId: text("actor_id").notNull(),
     idempotencyKey: text("idempotency_key").unique(),
+    reversedEntryId: text("reversed_entry_id").unique(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("idx_journal_entries_record").on(t.moduleId, t.recordId)],
@@ -188,6 +189,7 @@ CREATE TABLE IF NOT EXISTS journal_entries (
   description TEXT NOT NULL,
   actor_id TEXT NOT NULL,
   idempotency_key TEXT UNIQUE,
+  reversed_entry_id TEXT UNIQUE REFERENCES journal_entries(id),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -230,7 +232,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   id TEXT PRIMARY KEY,
   module_id TEXT NOT NULL,
   record_id TEXT NOT NULL,
-  action TEXT NOT NULL CHECK (action IN ('create', 'update', 'transition', 'period_lock')),
+  action TEXT NOT NULL CHECK (action IN ('create', 'update', 'transition', 'period_lock', 'period_close', 'reversal')),
   transition_id TEXT,
   from_state TEXT,
   to_state TEXT,

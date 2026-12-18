@@ -51,6 +51,14 @@ export default defineConfig({
         __dirname,
         "../../packages/modules/payroll-runs/src/index.ts",
       ),
+      "@tenon/module-capital-contributions": path.resolve(
+        __dirname,
+        "../../packages/modules/capital-contributions/src/index.ts",
+      ),
+      "@tenon/module-fixed-assets": path.resolve(
+        __dirname,
+        "../../packages/modules/fixed-assets/src/index.ts",
+      ),
     },
   },
 });

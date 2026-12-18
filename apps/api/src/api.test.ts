@@ -424,6 +424,8 @@ describe("@tenon/api runtime and server", () => {
       "inventory-adjustments",
       "expense-reports",
       "payroll-runs",
+      "capital-contributions",
+      "fixed-assets",
     ]);
 
     const serverRuntime = await createTenonApiServer();
@@ -431,7 +433,7 @@ describe("@tenon/api runtime and server", () => {
       const res = await serverRuntime.app.request("/api/runtime");
       expect(res.status).toBe(200);
       const payload = (await res.json()) as RuntimeStatusResponse;
-      expect(payload.moduleCount).toBe(5);
+      expect(payload.moduleCount).toBe(7);
     } finally {
       await serverRuntime.close();
     }
@@ -443,7 +445,7 @@ describe("@tenon/api runtime and server", () => {
       expect(fetchRes.status).toBe(200);
       const body = (await fetchRes.json()) as { ok: boolean; modules: string[] };
       expect(body.ok).toBe(true);
-      expect(body.modules).toHaveLength(5);
+      expect(body.modules).toHaveLength(7);
     } finally {
       await closeSharedApiRuntime();
     }

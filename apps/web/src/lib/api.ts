@@ -55,6 +55,7 @@ export interface JournalEntryDto {
     periodId: string | null;
     description: string;
     actorId: string;
+    reversedEntryId?: string | null;
     createdAt: string;
   };
   lines: JournalLineDto[];
@@ -239,4 +240,24 @@ export async function fetchFinancialStatements<T>(actor: ActorIdentity): Promise
 export async function fetchOutboxEvents<T>(actor: ActorIdentity): Promise<T[]> {
   const res = await apiFetch<{ events: T[] }>("/api/outbox", actor);
   return res.events;
+}
+
+export async function dispatchOutboxApi(
+  actor: ActorIdentity,
+): Promise<{ dispatched: number; failed: number; scanned: number }> {
+  return apiFetch("/api/outbox/dispatch", actor, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export async function reverseJournalEntryApi(
+  entryId: string,
+  reason: string,
+  actor: ActorIdentity,
+): Promise<{ originalEntryId: string }> {
+  return apiFetch(`/api/ledger/entries/${encodeURIComponent(entryId)}/reverse`, actor, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
 }

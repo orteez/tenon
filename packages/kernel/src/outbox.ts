@@ -113,3 +113,38 @@ export async function dispatchPendingOutboxEvents(
     scanned: pending.length,
   };
 }
+
+export interface InMemoryBossMessage {
+  queue: string;
+  data: Record<string, unknown>;
+  singletonKey?: string;
+}
+
+export interface InMemoryPgBoss {
+  boss: PgBossLike;
+  sent: InMemoryBossMessage[];
+}
+
+/**
+ * Creates a lightweight, audited in-memory PgBossLike sink suitable for
+ * development servers and deterministic invariant tests.
+ */
+export function createInMemoryPgBoss(): InMemoryPgBoss {
+  const sent: InMemoryBossMessage[] = [];
+  let seq = 0;
+
+  const boss: PgBossLike = {
+    async send(queue, data, options) {
+      seq += 1;
+      const record: InMemoryBossMessage = {
+        queue,
+        data,
+        ...(options?.singletonKey !== undefined ? { singletonKey: options.singletonKey } : {}),
+      };
+      sent.push(record);
+      return `mem_job_${seq}`;
+    },
+  };
+
+  return { boss, sent };
+}

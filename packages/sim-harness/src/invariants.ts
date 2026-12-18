@@ -41,10 +41,14 @@ export interface InvariantReport {
  *  3. Every module record is in a valid manifest state and its version matches 1 + updates + transitions.
  *  4. Every record has a complete, contiguous, RBAC-valid audit trail from its initial state
  *     to its current state, with no transitions originating from terminal states.
- *  5. Every journal entry corresponds to a valid transition audit log for an existing record.
- *  6. Outbox Atomicity: every transition audit log has exactly 1 matching outbox event,
- *     and no orphaned outbox events exist.
- *  7. Accounting Equation: Assets === Liabilities + Equity + Net Income (Retained Earnings).
+ *  5. Every non-kernel journal entry corresponds to an existing module record; kernel-owned
+ *     entries (`kernel:*`) still satisfy all double-entry balance checks.
+ *  6. Reversal Mirror Invariant: every reversing entry (`reversedEntryId !== null`) targets an
+ *     existing entry, no two entries reverse the same original entry, and reversing lines are an
+ *     exact debit/credit mirror of the original entry's lines.
+ *  7. Outbox Atomicity: every transition, reversal, and period_close audit log has exactly 1
+ *     matching outbox event, and no orphaned outbox events exist.
+ *  8. Accounting Equation: Assets === Liabilities + Equity + Net Income (Retained Earnings).
  */
 export async function assertKernelInvariants(
   db: KernelDatabase,
@@ -219,8 +223,9 @@ export async function assertKernelInvariants(
     }
   }
 
-  // 5. Every journal entry belongs to an existing record
+  // 5. Every non-kernel journal entry belongs to an existing record
   for (const entry of allEntries) {
+    if (entry.moduleId.startsWith("kernel:")) continue;
     const key = `${entry.moduleId}:${entry.recordId}`;
     if (!recordKeySet.has(key)) {
       throw new InvariantViolationError(
@@ -229,21 +234,76 @@ export async function assertKernelInvariants(
     }
   }
 
-  // 6. Outbox Atomicity: every transition audit log has exactly 1 matching outbox event,
-  //    and no orphaned outbox events exist.
-  const transitionLogsById = new Map<string, (typeof allLogs)[number]>();
+  // 6. Reversal Mirror Invariant: every reversing entry targets an existing entry,
+  //    no two entries reverse the same original entry, and lines are an exact debit/credit mirror.
+  const entriesById = new Map(allEntries.map((e) => [e.id, e]));
+  const reversedTargetIds = new Set<string>();
+
+  for (const entry of allEntries) {
+    if (entry.reversedEntryId === null) continue;
+    if (entry.reversedEntryId === entry.id) {
+      throw new InvariantViolationError(
+        `Reversing journal entry "${entry.id}" cannot reference itself`,
+      );
+    }
+
+    const original = entriesById.get(entry.reversedEntryId);
+    if (!original) {
+      throw new InvariantViolationError(
+        `Reversing journal entry "${entry.id}" references missing original entry "${entry.reversedEntryId}"`,
+      );
+    }
+
+    if (reversedTargetIds.has(entry.reversedEntryId)) {
+      throw new InvariantViolationError(
+        `Multiple reversing entries target the same original journal entry "${entry.reversedEntryId}"`,
+      );
+    }
+    reversedTargetIds.add(entry.reversedEntryId);
+
+    const origLines = linesByEntry.get(original.id) ?? [];
+    const revLines = linesByEntry.get(entry.id) ?? [];
+    if (origLines.length !== revLines.length) {
+      throw new InvariantViolationError(
+        `Reversing journal entry "${entry.id}" has ${revLines.length} lines, expected ${origLines.length} to mirror "${original.id}"`,
+      );
+    }
+
+    const expectedMirrorCounts = new Map<string, number>();
+    for (const line of origLines) {
+      const mirroredSide = line.side === "debit" ? "credit" : "debit";
+      const signature = `${line.accountCode}|${mirroredSide}|${line.amountCents}`;
+      expectedMirrorCounts.set(signature, (expectedMirrorCounts.get(signature) ?? 0) + 1);
+    }
+
+    for (const line of revLines) {
+      const signature = `${line.accountCode}|${line.side}|${line.amountCents}`;
+      const remaining = expectedMirrorCounts.get(signature) ?? 0;
+      if (remaining <= 0) {
+        throw new InvariantViolationError(
+          `Reversing journal entry "${entry.id}" line (${line.accountCode}, ${line.side}, ${line.amountCents}) does not mirror original entry "${original.id}"`,
+        );
+      }
+      expectedMirrorCounts.set(signature, remaining - 1);
+    }
+  }
+
+  // 7. Outbox Atomicity: every transition, reversal, and period_close audit log has
+  //    exactly 1 matching outbox event, and no orphaned outbox events exist.
+  const outboxExpectedActions = new Set(["transition", "reversal", "period_close"]);
+  const outboxParentLogsById = new Map<string, (typeof allLogs)[number]>();
   for (const log of allLogs) {
-    if (log.action === "transition") {
-      transitionLogsById.set(log.id, log);
+    if (outboxExpectedActions.has(log.action)) {
+      outboxParentLogsById.set(log.id, log);
     }
   }
 
   const outboxCountByAuditLog = new Map<string, number>();
   for (const evt of allOutboxEvents) {
-    const parentLog = transitionLogsById.get(evt.auditLogId);
+    const parentLog = outboxParentLogsById.get(evt.auditLogId);
     if (!parentLog) {
       throw new InvariantViolationError(
-        `Orphaned outbox event "${evt.id}" references missing or non-transition audit log "${evt.auditLogId}"`,
+        `Orphaned outbox event "${evt.id}" references missing or non-emitting audit log "${evt.auditLogId}"`,
       );
     }
     if (
@@ -258,16 +318,16 @@ export async function assertKernelInvariants(
     outboxCountByAuditLog.set(evt.auditLogId, (outboxCountByAuditLog.get(evt.auditLogId) ?? 0) + 1);
   }
 
-  for (const [auditLogId] of transitionLogsById) {
+  for (const [auditLogId, parentLog] of outboxParentLogsById) {
     const count = outboxCountByAuditLog.get(auditLogId) ?? 0;
     if (count !== 1) {
       throw new InvariantViolationError(
-        `Outbox atomicity violated for transition audit log "${auditLogId}": expected 1 outbox event, found ${count}`,
+        `Outbox atomicity violated for ${parentLog.action} audit log "${auditLogId}": expected 1 outbox event, found ${count}`,
       );
     }
   }
 
-  // 7. Accounting Equation: Assets === Liabilities + Equity + Net Income (Retained Earnings)
+  // 8. Accounting Equation: Assets === Liabilities + Equity + Net Income (Retained Earnings)
   const statements = await getFinancialStatements(db);
   if (!statements.balanceSheet.equationHolds) {
     throw new InvariantViolationError(

@@ -28,6 +28,14 @@ export default defineConfig({
         __dirname,
         "packages/modules/payroll-runs/src/index.ts",
       ),
+      "@tenon/module-capital-contributions": path.resolve(
+        __dirname,
+        "packages/modules/capital-contributions/src/index.ts",
+      ),
+      "@tenon/module-fixed-assets": path.resolve(
+        __dirname,
+        "packages/modules/fixed-assets/src/index.ts",
+      ),
       "@tenon/api": path.resolve(__dirname, "apps/api/src/index.ts"),
       "@tenon/desktop": path.resolve(__dirname, "apps/desktop/src/index.ts"),
       "@tenon/mobile": path.resolve(__dirname, "apps/mobile/src/index.ts"),

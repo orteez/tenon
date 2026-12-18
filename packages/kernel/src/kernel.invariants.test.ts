@@ -1,18 +1,31 @@
 import {
   type Actor,
+  type CloseFiscalPeriodResult,
+  type DispatchOutboxResult,
   type FinancialStatements,
+  InvalidStateTransitionError,
   type OutboxEventRow,
+  PeriodLockedError,
   type PgBossLike,
+  RbacError,
+  RecordNotFoundError,
+  type ReverseJournalEntryResult,
   UnbalancedLedgerError,
   ValidationError,
+  closeFiscalPeriod,
+  createFiscalPeriod,
+  createInMemoryPgBoss,
   createKernelApp,
   createRecord,
   dispatchPendingOutboxEvents,
   executeTransition,
   getFinancialStatements,
+  getTrialBalance,
   listOutboxEvents,
   postJournalEntry,
+  reverseJournalEntry,
   seedChartOfAccounts,
+  setFiscalPeriodStatus,
 } from "@tenon/kernel";
 import { defineModule } from "@tenon/manifest-sdk";
 import {
@@ -433,6 +446,457 @@ describe("@tenon/kernel core invariants", () => {
       await expect(assertKernelInvariants(env.db, [miniManifest])).rejects.toBeInstanceOf(
         InvariantViolationError,
       );
+    } finally {
+      await env.close();
+    }
+  });
+
+  it("enforces immutable reversing journal entries, RBAC, period locks, and the reversal mirror invariant", async () => {
+    const env = await createSimEnvironment([miniManifest]);
+    try {
+      const accountant: Actor = { id: "acct_1", roles: ["accountant"] };
+      const rec = await createRecord(
+        env.db,
+        miniManifest,
+        { data: { claimNumber: "EXP-401", amountCents: 6400 } },
+        employee,
+      );
+      const tr = await executeTransition(env.db, miniManifest, {
+        recordId: rec.record.id,
+        transitionId: "reimburse",
+        actor: controller,
+      });
+
+      const originalEntry = tr.journalEntries[0];
+      expect(originalEntry).toBeDefined();
+      if (!originalEntry) {
+        throw new Error("Expected posted journal entry");
+      }
+
+      // RBAC denial for unauthorized actor
+      await expect(
+        reverseJournalEntry(env.db, {
+          entryId: originalEntry.entry.id,
+          actor: employee,
+          reason: "Unauthorized reversal",
+        }),
+      ).rejects.toBeInstanceOf(RbacError);
+
+      // Empty reason rejected
+      await expect(
+        reverseJournalEntry(env.db, {
+          entryId: originalEntry.entry.id,
+          actor: accountant,
+          reason: "   ",
+        }),
+      ).rejects.toBeInstanceOf(ValidationError);
+
+      // Missing entry rejected
+      await expect(
+        reverseJournalEntry(env.db, {
+          entryId: "je_nonexistent",
+          actor: accountant,
+          reason: "Entry does not exist",
+        }),
+      ).rejects.toBeInstanceOf(RecordNotFoundError);
+
+      // Locked fiscal period blocks reversal posting
+      await setFiscalPeriodStatus(env.db, env.defaultPeriodId, "locked", controller, "Freeze GL");
+      await expect(
+        reverseJournalEntry(env.db, {
+          entryId: originalEntry.entry.id,
+          actor: accountant,
+          reason: "Attempt during locked period",
+          postingDate: new Date("2026-06-15T00:00:00.000Z"),
+        }),
+      ).rejects.toBeInstanceOf(PeriodLockedError);
+
+      // Reopen soft-locked period and reverse cleanly
+      await setFiscalPeriodStatus(env.db, env.defaultPeriodId, "open", controller, "Reopen GL");
+      const rev = await reverseJournalEntry(env.db, {
+        entryId: originalEntry.entry.id,
+        actor: accountant,
+        reason: "Duplicate expense claim",
+        postingDate: new Date("2026-06-15T00:00:00.000Z"),
+      });
+
+      expect(rev.originalEntryId).toBe(originalEntry.entry.id);
+      expect(rev.reversingEntry.entry.reversedEntryId).toBe(originalEntry.entry.id);
+      expect(rev.reversingEntry.entry.moduleId).toBe("kernel:ledger");
+      expect(rev.reversingEntry.entry.recordId).toBe(originalEntry.entry.id);
+      expect(rev.reversingEntry.lines).toHaveLength(2);
+      expect(rev.reversingEntry.lines).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            accountCode: "6100",
+            side: "credit",
+            amountCents: 6400,
+          }),
+          expect.objectContaining({
+            accountCode: "1000",
+            side: "debit",
+            amountCents: 6400,
+          }),
+        ]),
+      );
+      for (const line of rev.reversingEntry.lines) {
+        expect(line.memo).toMatch(/^Reversal: /);
+      }
+
+      expect(rev.auditLog.action).toBe("reversal");
+      expect(rev.auditLog.journalEntryId).toBe(rev.reversingEntry.entry.id);
+      expect(rev.auditLog.reason).toBe("Duplicate expense claim");
+      expect(rev.outboxEvent.topic).toBe("tenon.ledger.reversed");
+      expect(rev.outboxEvent.idempotencyKey).toBe(`rev_${originalEntry.entry.id}`);
+      expect(rev.outboxEvent.auditLogId).toBe(rev.auditLog.id);
+
+      // Net balances on 6100 and 1000 return to zero
+      const tb = await getTrialBalance(env.db);
+      expect(tb.isBalanced).toBe(true);
+      expect(tb.accounts.find((a) => a.code === "6100")?.netBalanceCents).toBe(0);
+      expect(tb.accounts.find((a) => a.code === "1000")?.netBalanceCents).toBe(0);
+
+      // Double-reversal rejected
+      await expect(
+        reverseJournalEntry(env.db, {
+          entryId: originalEntry.entry.id,
+          actor: controller,
+          reason: "Second reversal attempt",
+        }),
+      ).rejects.toBeInstanceOf(InvalidStateTransitionError);
+
+      // All kernel invariants including Reversal Mirror Invariant hold
+      const report = await assertKernelInvariants(env.db, [miniManifest]);
+      expect(report.journalEntryCount).toBe(2);
+      expect(report.outboxEventCount).toBe(2);
+
+      // Reversal Mirror Invariant catches tampered reversing lines (still balanced, wrong sides)
+      await env.pglite.exec(`
+        UPDATE journal_lines
+        SET side = CASE WHEN side = 'debit' THEN 'credit' ELSE 'debit' END
+        WHERE journal_entry_id = '${rev.reversingEntry.entry.id}';
+      `);
+      await expect(assertKernelInvariants(env.db, [miniManifest])).rejects.toBeInstanceOf(
+        InvariantViolationError,
+      );
+    } finally {
+      await env.close();
+    }
+  });
+
+  it("closes fiscal periods permanently into 3100 Retained Earnings, zeroes P&L, and blocks reopening", async () => {
+    const env = await createSimEnvironment([miniManifest]);
+    try {
+      await seedChartOfAccounts(env.db, [
+        { code: "1200", name: "Accounts Receivable", type: "asset", normalBalance: "debit" },
+        { code: "2000", name: "Accounts Payable", type: "liability", normalBalance: "credit" },
+        { code: "3000", name: "Owner Equity", type: "equity", normalBalance: "credit" },
+        { code: "4000", name: "Services Revenue", type: "revenue", normalBalance: "credit" },
+      ]);
+
+      const rec = await createRecord(
+        env.db,
+        miniManifest,
+        { data: { claimNumber: "EXP-501", amountCents: 8000 } },
+        employee,
+      );
+
+      await postJournalEntry(env.db, {
+        moduleId: miniManifest.id,
+        recordId: rec.record.id,
+        transitionId: "seed_capital",
+        postingDate: new Date("2026-06-01T00:00:00.000Z"),
+        description: "Initial capital",
+        actorId: controller.id,
+        lines: [
+          { accountCode: "1000", side: "debit", amountCents: 50_000 },
+          { accountCode: "3000", side: "credit", amountCents: 50_000 },
+        ],
+      });
+
+      await postJournalEntry(env.db, {
+        moduleId: miniManifest.id,
+        recordId: rec.record.id,
+        transitionId: "seed_revenue",
+        postingDate: new Date("2026-06-02T00:00:00.000Z"),
+        description: "Client revenue",
+        actorId: controller.id,
+        lines: [
+          { accountCode: "1200", side: "debit", amountCents: 20_000 },
+          { accountCode: "4000", side: "credit", amountCents: 20_000 },
+        ],
+      });
+
+      await executeTransition(env.db, miniManifest, {
+        recordId: rec.record.id,
+        transitionId: "reimburse",
+        actor: controller,
+      });
+
+      // RBAC denial for unauthorized actor
+      await expect(
+        closeFiscalPeriod(env.db, {
+          periodId: env.defaultPeriodId,
+          actor: employee,
+          reason: "Unauthorized close",
+        }),
+      ).rejects.toBeInstanceOf(RbacError);
+
+      // Missing period rejected
+      await expect(
+        closeFiscalPeriod(env.db, {
+          periodId: "fy_missing",
+          actor: controller,
+        }),
+      ).rejects.toBeInstanceOf(RecordNotFoundError);
+
+      // Close period: Net Income = 20,000 - 8,000 = 12,000 -> transferred to 3100 Retained Earnings
+      const closed = await closeFiscalPeriod(env.db, {
+        periodId: env.defaultPeriodId,
+        actor: controller,
+        reason: "Year-end close",
+      });
+
+      expect(closed.period.status).toBe("closed");
+      expect(closed.period.lockedBy).toBe(controller.id);
+      expect(closed.period.lockedAt).toBeInstanceOf(Date);
+      expect(closed.closingEntry).not.toBeNull();
+      expect(closed.closingEntry?.entry.moduleId).toBe("kernel:fiscal_periods");
+      expect(closed.closingEntry?.entry.recordId).toBe(env.defaultPeriodId);
+      expect(closed.closingEntry?.entry.transitionId).toBe("period_close");
+      expect(closed.closingEntry?.lines).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ accountCode: "4000", side: "debit", amountCents: 20_000 }),
+          expect.objectContaining({ accountCode: "6100", side: "credit", amountCents: 8_000 }),
+          expect.objectContaining({ accountCode: "3100", side: "credit", amountCents: 12_000 }),
+        ]),
+      );
+      expect(closed.auditLog.action).toBe("period_close");
+      expect(closed.outboxEvent.topic).toBe("tenon.period.closed");
+      expect(closed.outboxEvent.auditLogId).toBe(closed.auditLog.id);
+
+      // Financial statements after close: P&L is zeroed, Equity includes 3100 Retained Earnings = 12,000
+      const statements = await getFinancialStatements(env.db);
+      expect(statements.incomeStatement.totalRevenueCents).toBe(0);
+      expect(statements.incomeStatement.totalExpenseCents).toBe(0);
+      expect(statements.incomeStatement.netIncomeCents).toBe(0);
+      expect(statements.balanceSheet.totalAssetsCents).toBe(62_000);
+      expect(statements.balanceSheet.totalEquityCents).toBe(62_000);
+      expect(
+        statements.balanceSheet.equityAccounts.find((a) => a.code === "3100")?.balanceCents,
+      ).toBe(12_000);
+      expect(statements.balanceSheet.retainedEarningsCents).toBe(0);
+      expect(statements.balanceSheet.equationHolds).toBe(true);
+
+      // Reopening a permanently closed period is rejected
+      await expect(
+        setFiscalPeriodStatus(env.db, env.defaultPeriodId, "open", controller, "Try reopen"),
+      ).rejects.toBeInstanceOf(PeriodLockedError);
+
+      // Closing an already closed period is rejected
+      await expect(
+        closeFiscalPeriod(env.db, { periodId: env.defaultPeriodId, actor: controller }),
+      ).rejects.toBeInstanceOf(PeriodLockedError);
+
+      // Net Loss close test in a separate subsequent open period
+      const nextPeriod = await createFiscalPeriod(env.db, {
+        id: "fy_2036",
+        name: "FY 2036",
+        startDate: new Date("2036-01-01T00:00:00.000Z"),
+        endDate: new Date("2036-12-31T23:59:59.999Z"),
+        status: "open",
+      });
+      await postJournalEntry(env.db, {
+        moduleId: miniManifest.id,
+        recordId: rec.record.id,
+        transitionId: "next_year_expense",
+        postingDate: new Date("2036-03-15T00:00:00.000Z"),
+        description: "2036 travel",
+        actorId: controller.id,
+        lines: [
+          { accountCode: "6100", side: "debit", amountCents: 2_000 },
+          { accountCode: "1000", side: "credit", amountCents: 2_000 },
+        ],
+      });
+
+      const lossClose = await closeFiscalPeriod(env.db, {
+        periodId: nextPeriod.id,
+        actor: controller,
+        reason: "Close FY 2036 with net loss",
+      });
+      expect(lossClose.closingEntry?.lines).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ accountCode: "6100", side: "credit", amountCents: 2_000 }),
+          expect.objectContaining({ accountCode: "3100", side: "debit", amountCents: 2_000 }),
+        ]),
+      );
+
+      const postLossStatements = await getFinancialStatements(env.db);
+      expect(postLossStatements.incomeStatement.netIncomeCents).toBe(0);
+      expect(
+        postLossStatements.balanceSheet.equityAccounts.find((a) => a.code === "3100")?.balanceCents,
+      ).toBe(10_000);
+      expect(postLossStatements.balanceSheet.equationHolds).toBe(true);
+
+      await assertKernelInvariants(env.db, [miniManifest]);
+    } finally {
+      await env.close();
+    }
+  });
+
+  it("exposes HTTP endpoints for journal reversal, period close, and live outbox dispatch", async () => {
+    const env = await createSimEnvironment([miniManifest]);
+    try {
+      const memBoss = createInMemoryPgBoss();
+      const app = createKernelApp({
+        db: env.db,
+        manifests: [miniManifest],
+        defaultActor: employee,
+        boss: memBoss.boss,
+      });
+
+      // Create and reimburse an expense claim via HTTP
+      const createRes = await app.request("/api/modules/expense-claims/records", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-tenon-actor-id": employee.id,
+          "x-tenon-actor-roles": "employee",
+        },
+        body: JSON.stringify({ data: { claimNumber: "EXP-601", amountCents: 3500 } }),
+      });
+      expect(createRes.status).toBe(201);
+      const created = (await createRes.json()) as { record: { id: string } };
+
+      const trRes = await app.request(
+        `/api/modules/expense-claims/records/${created.record.id}/transitions/reimburse`,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-tenon-actor-id": controller.id,
+            "x-tenon-actor-roles": "controller",
+          },
+          body: JSON.stringify({ reason: "Approved reimbursement" }),
+        },
+      );
+      expect(trRes.status).toBe(200);
+      const trBody = (await trRes.json()) as {
+        journalEntries: Array<{ entry: { id: string } }>;
+      };
+      const entryId = trBody.journalEntries[0]?.entry.id;
+      expect(entryId).toBeDefined();
+      if (!entryId) {
+        throw new Error("Expected journal entry id");
+      }
+
+      // POST /api/ledger/entries/:id/reverse - unauthorized actor denied (403)
+      const revDenied = await app.request(`/api/ledger/entries/${entryId}/reverse`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-tenon-actor-id": employee.id,
+          "x-tenon-actor-roles": "employee",
+        },
+        body: JSON.stringify({ reason: "Not allowed" }),
+      });
+      expect(revDenied.status).toBe(403);
+
+      // POST /api/ledger/entries/:id/reverse - controller succeeds (201)
+      const revRes = await app.request(`/api/ledger/entries/${entryId}/reverse`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-tenon-actor-id": controller.id,
+          "x-tenon-actor-roles": "controller",
+        },
+        body: JSON.stringify({
+          reason: "Reversing erroneous claim",
+          postingDate: "2026-06-20T00:00:00.000Z",
+        }),
+      });
+      expect(revRes.status).toBe(201);
+      const revBody = (await revRes.json()) as ReverseJournalEntryResult;
+      expect(revBody.originalEntryId).toBe(entryId);
+      expect(revBody.reversingEntry.entry.reversedEntryId).toBe(entryId);
+      expect(revBody.outboxEvent.topic).toBe("tenon.ledger.reversed");
+
+      // Double reversal via HTTP returns 409
+      const doubleRev = await app.request(`/api/ledger/entries/${entryId}/reverse`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-tenon-actor-id": controller.id,
+          "x-tenon-actor-roles": "controller",
+        },
+        body: JSON.stringify({ reason: "Second reversal" }),
+      });
+      expect(doubleRev.status).toBe(409);
+
+      // POST /api/periods/:id/close - unauthorized actor denied (403)
+      const closeDenied = await app.request(`/api/periods/${env.defaultPeriodId}/close`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-tenon-actor-id": employee.id,
+          "x-tenon-actor-roles": "employee",
+        },
+        body: JSON.stringify({ reason: "Unauthorized close" }),
+      });
+      expect(closeDenied.status).toBe(403);
+
+      // POST /api/periods/:id/close - controller succeeds (200)
+      const closeRes = await app.request(`/api/periods/${env.defaultPeriodId}/close`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-tenon-actor-id": controller.id,
+          "x-tenon-actor-roles": "controller",
+        },
+        body: JSON.stringify({ reason: "Month-end close" }),
+      });
+      expect(closeRes.status).toBe(200);
+      const closeBody = (await closeRes.json()) as CloseFiscalPeriodResult;
+      expect(closeBody.period.status).toBe("closed");
+      expect(closeBody.closingEntry).toBeNull();
+      expect(closeBody.outboxEvent.topic).toBe("tenon.period.closed");
+
+      // PATCH /api/periods/:id cannot reopen closed period (423)
+      const reopenRes = await app.request(`/api/periods/${env.defaultPeriodId}`, {
+        method: "PATCH",
+        headers: {
+          "content-type": "application/json",
+          "x-tenon-actor-id": controller.id,
+          "x-tenon-actor-roles": "controller",
+        },
+        body: JSON.stringify({ status: "open", reason: "Reopen attempt" }),
+      });
+      expect(reopenRes.status).toBe(423);
+
+      // POST /api/outbox/dispatch drains all 3 pending events via createInMemoryPgBoss()
+      const dispatchRes = await app.request("/api/outbox/dispatch", {
+        method: "POST",
+      });
+      expect(dispatchRes.status).toBe(200);
+      const dispatchBody = (await dispatchRes.json()) as DispatchOutboxResult;
+      expect(dispatchBody).toEqual({ dispatched: 3, failed: 0, scanned: 3 });
+
+      expect(memBoss.sent).toHaveLength(3);
+      expect(memBoss.sent.map((m) => m.queue)).toEqual([
+        "tenon.transition.executed",
+        "tenon.ledger.reversed",
+        "tenon.period.closed",
+      ]);
+
+      // Subsequent dispatch returns zeros
+      const secondDispatch = await app.request("/api/outbox/dispatch", {
+        method: "POST",
+      });
+      expect(secondDispatch.status).toBe(200);
+      expect(await secondDispatch.json()).toEqual({ dispatched: 0, failed: 0, scanned: 0 });
+
+      const report = await assertKernelInvariants(env.db, [miniManifest]);
+      expect(report.outboxEventCount).toBe(3);
     } finally {
       await env.close();
     }

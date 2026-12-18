@@ -16,7 +16,9 @@
       "dependencies": {
         "@tenon/kernel": "workspace:*",
         "@tenon/manifest-sdk": "workspace:*",
+        "@tenon/module-capital-contributions": "workspace:*",
         "@tenon/module-expense-reports": "workspace:*",
+        "@tenon/module-fixed-assets": "workspace:*",
         "@tenon/module-inventory-adjustments": "workspace:*",
         "@tenon/module-payroll-runs": "workspace:*",
         "@tenon/module-purchase-orders": "workspace:*",
@@ -54,7 +56,9 @@
         "@tanstack/react-table": "^8.21.2",
         "@tenon/kernel": "workspace:*",
         "@tenon/manifest-sdk": "workspace:*",
+        "@tenon/module-capital-contributions": "workspace:*",
         "@tenon/module-expense-reports": "workspace:*",
+        "@tenon/module-fixed-assets": "workspace:*",
         "@tenon/module-inventory-adjustments": "workspace:*",
         "@tenon/module-payroll-runs": "workspace:*",
         "@tenon/module-purchase-orders": "workspace:*",
@@ -101,8 +105,30 @@
         "zod": "^3.24.2",
       },
     },
+    "packages/modules/capital-contributions": {
+      "name": "@tenon/module-capital-contributions",
+      "version": "0.1.0",
+      "dependencies": {
+        "@tenon/manifest-sdk": "workspace:*",
+      },
+      "devDependencies": {
+        "@tenon/kernel": "workspace:*",
+        "@tenon/sim-harness": "workspace:*",
+      },
+    },
     "packages/modules/expense-reports": {
       "name": "@tenon/module-expense-reports",
+      "version": "0.1.0",
+      "dependencies": {
+        "@tenon/manifest-sdk": "workspace:*",
+      },
+      "devDependencies": {
+        "@tenon/kernel": "workspace:*",
+        "@tenon/sim-harness": "workspace:*",
+      },
+    },
+    "packages/modules/fixed-assets": {
+      "name": "@tenon/module-fixed-assets",
       "version": "0.1.0",
       "dependencies": {
         "@tenon/manifest-sdk": "workspace:*",
@@ -393,7 +419,11 @@
 
     "@tenon/mobile": ["@tenon/mobile@workspace:apps/mobile"],
 
+    "@tenon/module-capital-contributions": ["@tenon/module-capital-contributions@workspace:packages/modules/capital-contributions"],
+
     "@tenon/module-expense-reports": ["@tenon/module-expense-reports@workspace:packages/modules/expense-reports"],
+
+    "@tenon/module-fixed-assets": ["@tenon/module-fixed-assets@workspace:packages/modules/fixed-assets"],
 
     "@tenon/module-inventory-adjustments": ["@tenon/module-inventory-adjustments@workspace:packages/modules/inventory-adjustments"],
 

@@ -486,27 +486,36 @@ function StateBlueprintSection({ manifest }: { manifest: ModuleManifest }) {
             return (
               <div
                 key={st.id}
-                className="flex flex-col justify-between rounded-lg border border-stone-200 bg-white p-3"
+                className="flex min-w-0 flex-col justify-between rounded-lg border border-stone-200 bg-white p-3"
               >
-                <div>
-                  <div className="flex flex-wrap items-center justify-between gap-1.5">
-                    <div className="flex items-center gap-2">
-                      <StateBadge stateDef={st} fallback={st.id} />
-                      <span className="font-mono text-[11px] text-stone-400">{st.id}</span>
+                <div className="min-w-0">
+                  <div className="flex min-w-0 items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="shrink-0">
+                        <StateBadge stateDef={st} fallback={st.id} />
+                      </span>
+                      <span
+                        className="min-w-0 truncate font-mono text-[11px] text-stone-400"
+                        title={st.id}
+                      >
+                        {st.id}
+                      </span>
                     </div>
-                    <div className="flex items-center gap-1">
-                      {st.initial && (
-                        <span className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-800 uppercase">
-                          Initial
-                        </span>
-                      )}
-                      {st.terminal && (
-                        <span className="inline-flex items-center gap-1 rounded border border-stone-300 bg-stone-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-stone-700 uppercase">
-                          <Lock className="h-2.5 w-2.5" />
-                          Terminal
-                        </span>
-                      )}
-                    </div>
+                    {(st.initial || st.terminal) && (
+                      <div className="flex shrink-0 items-center gap-1">
+                        {st.initial && (
+                          <span className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-800 uppercase">
+                            Initial
+                          </span>
+                        )}
+                        {st.terminal && (
+                          <span className="inline-flex items-center gap-1 rounded border border-stone-300 bg-stone-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-stone-700 uppercase">
+                            <Lock className="h-2.5 w-2.5" />
+                            Terminal
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {st.description && (

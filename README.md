@@ -7,9 +7,10 @@ Open-source, AI-forward ERP & Software Module Factory.
 ## Monorepo Layout
 
 ```
-├── docs/adr/                          # Versioned Architecture Decision Records (ADRs)
+├── docs/adr/                          # Versioned Architecture Decision Records (ADR-0001..0010)
+├── docker-compose.yml                 # Local PostgreSQL 16 production-parity stack
 ├── packages/
-│   ├── kernel/                        # IMMUTABLE (@tenon/kernel) — Double-entry GL, RBAC, period locks, transitions, audit log, transactional outbox (pg-boss), Financial Statements, Hono router
+│   ├── kernel/                        # IMMUTABLE (@tenon/kernel) — Double-entry GL, reversals, period close, RBAC, transitions, audit log, transactional outbox (pg-boss), Financial Statements, Hono router
 │   ├── manifest-sdk/                  # IMMUTABLE (@tenon/manifest-sdk) — ModuleManifest TypeScript types, Zod validators, derived computations
 │   ├── sim-harness/                   # IMMUTABLE (@tenon/sim-harness) — PGlite simulation env, assertKernelInvariants(), fast-check fuzzer
 │   ├── cli/                           # (@tenon/cli) — Module Factory CLI (scaffold, validate, fuzz)
@@ -18,9 +19,11 @@ Open-source, AI-forward ERP & Software Module Factory.
 │       ├── sales-invoices/            # Order-to-Cash (AR / Revenue / Cash)
 │       ├── inventory-adjustments/     # Cycle-Count & Shrinkage Write-Offs (Variance Expense / Inventory)
 │       ├── expense-reports/           # Employee T&E Reimbursements (Operating Expense / Accrued Reimbursements / Cash)
-│       └── payroll-runs/              # Department Payroll Runs (Salaries Expense / Payroll Liabilities / Cash)
+│       ├── payroll-runs/              # Department Payroll Runs (Salaries Expense / Payroll Liabilities / Cash)
+│       ├── capital-contributions/     # Shareholder Equity Funding (Cash / Common Stock & Paid-In Capital)
+│       └── fixed-assets/              # Fixed Assets & Straight-Line Depreciation (PP&E / Contra-Asset Accum. Depr. / Depr. Expense)
 └── apps/
-    ├── api/                           # IMMUTABLE (@tenon/api) — Standalone Hono runtime (PGlite or PostgreSQL)
+    ├── api/                           # IMMUTABLE (@tenon/api) — Standalone Hono runtime (PGlite or PostgreSQL 16 + pg-boss)
     ├── web/                           # IMMUTABLE (@tenon/web) — 8 audited UI primitives + Factory Studio + Financial Statements + Outbox Monitor
     ├── desktop/                       # IMMUTABLE (@tenon/desktop) — Tauri v2 wrapper + capability-gated Hardware Bridge
     └── mobile/                        # IMMUTABLE (@tenon/mobile) — Expo + expo-sqlite Offline Intent Queue
@@ -38,14 +41,23 @@ All core invariants and architectural contracts are versioned in [`docs/adr/`](.
 - [ADR-0006](./docs/adr/0006-multi-surface-shells-and-factory-studio.md) (`v1.0.0`): Multi-Surface Shells & Interactive Factory Studio
 - [ADR-0007](./docs/adr/0007-transactional-outbox-pg-boss-and-financial-statements.md) (`v1.0.0`): Transactional Outbox (`pg-boss`) & Live Financial Statements
 - [ADR-0008](./docs/adr/0008-module-factory-cli-and-standalone-api.md) (`v1.0.0`): Module Factory CLI (`@tenon/cli`) & Standalone API Runtime (`@tenon/api`)
+- [ADR-0009](./docs/adr/0009-immutable-reversals-and-period-close.md) (`v1.0.0`): Immutable Reversing Entries & Permanent Period-End Close
+- [ADR-0010](./docs/adr/0010-production-postgres-pg-boss-and-release-governance.md) (`v1.0.0`): Production PostgreSQL / `pg-boss` Runtime & Open-Source Release Governance
 
 ## Quick Start
 
 ```bash
 bun install
-bun run dev:web          # Web shell + live PGlite kernel hosting all 5 modules
+bun run dev:web          # Web shell + live PGlite kernel hosting all 7 modules
 bun run dev:api          # Standalone Hono API server on port 3001
 bun run tenon --help     # Module Factory CLI (scaffold / validate / fuzz)
+```
+
+For production-parity PostgreSQL 16 locally:
+
+```bash
+docker compose up -d postgres
+cp .env.example .env
 ```
 
 ## CI Gate
@@ -65,7 +77,9 @@ Or run the full local gate in one command:
 bun run ci && bun run build:web
 ```
 
-## Contributing & License
+## Open-Source Governance & License
 
-- Read [CONTRIBUTING.md](./CONTRIBUTING.md) for immutable core boundaries, module authoring rules, and ADR versioning policy.
-- Licensed under the [MIT License](./LICENSE).
+- [CONTRIBUTING.md](./CONTRIBUTING.md) — Immutable core boundaries, module authoring rules, and ADR policy
+- [SECURITY.md](./SECURITY.md) — Vulnerability disclosure policy and kernel security guarantees
+- [CHANGELOG.md](./CHANGELOG.md) — Semantic release history
+- [LICENSE](./LICENSE) — MIT License
