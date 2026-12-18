@@ -2,9 +2,11 @@ import {
   type KernelDatabase,
   accounts,
   auditLogs,
+  getFinancialStatements,
   journalEntries,
   journalLines,
   moduleRecords,
+  outboxEvents,
 } from "@tenon/kernel";
 import {
   type ModuleManifest,
@@ -26,6 +28,7 @@ export interface InvariantReport {
   journalEntryCount: number;
   journalLineCount: number;
   auditLogCount: number;
+  outboxEventCount: number;
   globalDebitCents: number;
   globalCreditCents: number;
 }
@@ -39,6 +42,9 @@ export interface InvariantReport {
  *  4. Every record has a complete, contiguous, RBAC-valid audit trail from its initial state
  *     to its current state, with no transitions originating from terminal states.
  *  5. Every journal entry corresponds to a valid transition audit log for an existing record.
+ *  6. Outbox Atomicity: every transition audit log has exactly 1 matching outbox event,
+ *     and no orphaned outbox events exist.
+ *  7. Accounting Equation: Assets === Liabilities + Equity + Net Income (Retained Earnings).
  */
 export async function assertKernelInvariants(
   db: KernelDatabase,
@@ -46,13 +52,15 @@ export async function assertKernelInvariants(
 ): Promise<InvariantReport> {
   const manifestMap = new Map(manifests.map((m) => [m.id, m]));
 
-  const [allAccounts, allEntries, allLines, allRecords, allLogs] = await Promise.all([
-    db.select().from(accounts),
-    db.select().from(journalEntries),
-    db.select().from(journalLines),
-    db.select().from(moduleRecords),
-    db.select().from(auditLogs).orderBy(asc(auditLogs.createdAt)),
-  ]);
+  const [allAccounts, allEntries, allLines, allRecords, allLogs, allOutboxEvents] =
+    await Promise.all([
+      db.select().from(accounts),
+      db.select().from(journalEntries),
+      db.select().from(journalLines),
+      db.select().from(moduleRecords),
+      db.select().from(auditLogs).orderBy(asc(auditLogs.createdAt)),
+      db.select().from(outboxEvents).orderBy(asc(outboxEvents.createdAt)),
+    ]);
 
   const accountCodes = new Set(allAccounts.map((a) => a.code));
 
@@ -221,11 +229,58 @@ export async function assertKernelInvariants(
     }
   }
 
+  // 6. Outbox Atomicity: every transition audit log has exactly 1 matching outbox event,
+  //    and no orphaned outbox events exist.
+  const transitionLogsById = new Map<string, (typeof allLogs)[number]>();
+  for (const log of allLogs) {
+    if (log.action === "transition") {
+      transitionLogsById.set(log.id, log);
+    }
+  }
+
+  const outboxCountByAuditLog = new Map<string, number>();
+  for (const evt of allOutboxEvents) {
+    const parentLog = transitionLogsById.get(evt.auditLogId);
+    if (!parentLog) {
+      throw new InvariantViolationError(
+        `Orphaned outbox event "${evt.id}" references missing or non-transition audit log "${evt.auditLogId}"`,
+      );
+    }
+    if (
+      evt.moduleId !== parentLog.moduleId ||
+      evt.recordId !== parentLog.recordId ||
+      evt.transitionId !== parentLog.transitionId
+    ) {
+      throw new InvariantViolationError(
+        `Outbox event "${evt.id}" metadata disagrees with audit log "${parentLog.id}"`,
+      );
+    }
+    outboxCountByAuditLog.set(evt.auditLogId, (outboxCountByAuditLog.get(evt.auditLogId) ?? 0) + 1);
+  }
+
+  for (const [auditLogId] of transitionLogsById) {
+    const count = outboxCountByAuditLog.get(auditLogId) ?? 0;
+    if (count !== 1) {
+      throw new InvariantViolationError(
+        `Outbox atomicity violated for transition audit log "${auditLogId}": expected 1 outbox event, found ${count}`,
+      );
+    }
+  }
+
+  // 7. Accounting Equation: Assets === Liabilities + Equity + Net Income (Retained Earnings)
+  const statements = await getFinancialStatements(db);
+  if (!statements.balanceSheet.equationHolds) {
+    throw new InvariantViolationError(
+      `Accounting equation violated: Assets (${statements.balanceSheet.totalAssetsCents}) !== Liabilities (${statements.balanceSheet.totalLiabilitiesCents}) + Equity (${statements.balanceSheet.totalEquityCents}) + Retained Earnings (${statements.balanceSheet.retainedEarningsCents}) = ${statements.balanceSheet.totalLiabilitiesAndEquityCents}`,
+    );
+  }
+
   return {
     recordCount: allRecords.length,
     journalEntryCount: allEntries.length,
     journalLineCount: allLines.length,
     auditLogCount: allLogs.length,
+    outboxEventCount: allOutboxEvents.length,
     globalDebitCents,
     globalCreditCents,
   };

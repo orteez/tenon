@@ -22,11 +22,15 @@
       "@tenon/manifest-sdk": ["packages/manifest-sdk/src/index.ts"],
       "@tenon/kernel": ["packages/kernel/src/index.ts"],
       "@tenon/sim-harness": ["packages/sim-harness/src/index.ts"],
+      "@tenon/cli": ["packages/cli/src/index.ts"],
       "@tenon/module-purchase-orders": ["packages/modules/purchase-orders/src/index.ts"],
       "@tenon/module-sales-invoices": ["packages/modules/sales-invoices/src/index.ts"],
       "@tenon/module-inventory-adjustments": [
         "packages/modules/inventory-adjustments/src/index.ts"
       ],
+      "@tenon/module-expense-reports": ["packages/modules/expense-reports/src/index.ts"],
+      "@tenon/module-payroll-runs": ["packages/modules/payroll-runs/src/index.ts"],
+      "@tenon/api": ["apps/api/src/index.ts"],
       "@tenon/desktop": ["apps/desktop/src/index.ts"],
       "@tenon/mobile": ["apps/mobile/src/index.ts"]
     }

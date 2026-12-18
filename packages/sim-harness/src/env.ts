@@ -48,7 +48,7 @@ export async function createSimEnvironment(
 
   const reset = async (): Promise<void> => {
     await pglite.exec(
-      "TRUNCATE TABLE audit_logs, journal_lines, journal_entries, module_records, fiscal_periods CASCADE;",
+      "TRUNCATE TABLE outbox_events, audit_logs, journal_lines, journal_entries, module_records, fiscal_periods CASCADE;",
     );
     await seedDefaultPeriod(db);
   };

@@ -25,7 +25,14 @@ import {
 } from "./errors.js";
 import { type JournalLineInput, type PostedJournalEntry, postJournalEntry } from "./ledger.js";
 import { type Actor, assertActorHasPermission, assertActorHasRole } from "./rbac.js";
-import { type AuditLogRow, type ModuleRecordRow, auditLogs, moduleRecords } from "./schema.js";
+import {
+  type AuditLogRow,
+  type ModuleRecordRow,
+  type OutboxEventRow,
+  auditLogs,
+  moduleRecords,
+  outboxEvents,
+} from "./schema.js";
 
 export interface CreateRecordInput {
   id?: string;
@@ -53,6 +60,7 @@ export interface TransitionResult {
   record: ModuleRecordRow;
   auditLog: AuditLogRow;
   journalEntries: PostedJournalEntry[];
+  outboxEvent: OutboxEventRow;
 }
 
 function computeFieldDiff(
@@ -556,10 +564,43 @@ export async function executeTransition(
       throw new ValidationError("Failed to record transition audit log");
     }
 
+    const outboxInserted = await tx
+      .insert(outboxEvents)
+      .values({
+        id: `out_${crypto.randomUUID()}`,
+        topic: "tenon.transition.executed",
+        moduleId: manifest.id,
+        recordId: current.id,
+        transitionId: transition.id,
+        auditLogId: auditLog.id,
+        payload: {
+          moduleId: manifest.id,
+          recordId: current.id,
+          transitionId: transition.id,
+          fromState: current.state,
+          toState: transition.to,
+          actorId: params.actor.id,
+          journalEntryIds: postedEntries.map((p) => p.entry.id),
+        },
+        idempotencyKey: params.idempotencyKey
+          ? `${params.idempotencyKey}:outbox`
+          : `out_${auditLog.id}`,
+        status: "pending",
+        attempts: 0,
+        createdAt: now,
+      })
+      .returning();
+
+    const outboxEvent = outboxInserted[0];
+    if (!outboxEvent) {
+      throw new ValidationError("Failed to record transition outbox event");
+    }
+
     return {
       record: updatedRecord,
       auditLog,
       journalEntries: postedEntries,
+      outboxEvent,
     };
   });
 }

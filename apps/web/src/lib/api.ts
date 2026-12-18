@@ -231,3 +231,12 @@ export async function updatePeriodStatus(
     body: JSON.stringify({ status, reason: `Period set to ${status} from shell` }),
   });
 }
+
+export async function fetchFinancialStatements<T>(actor: ActorIdentity): Promise<T> {
+  return apiFetch<T>("/api/ledger/statements", actor);
+}
+
+export async function fetchOutboxEvents<T>(actor: ActorIdentity): Promise<T[]> {
+  const res = await apiFetch<{ events: T[] }>("/api/outbox", actor);
+  return res.events;
+}

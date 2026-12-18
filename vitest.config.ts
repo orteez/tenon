@@ -7,6 +7,7 @@ export default defineConfig({
       "@tenon/manifest-sdk": path.resolve(__dirname, "packages/manifest-sdk/src/index.ts"),
       "@tenon/kernel": path.resolve(__dirname, "packages/kernel/src/index.ts"),
       "@tenon/sim-harness": path.resolve(__dirname, "packages/sim-harness/src/index.ts"),
+      "@tenon/cli": path.resolve(__dirname, "packages/cli/src/index.ts"),
       "@tenon/module-purchase-orders": path.resolve(
         __dirname,
         "packages/modules/purchase-orders/src/index.ts",
@@ -19,6 +20,15 @@ export default defineConfig({
         __dirname,
         "packages/modules/inventory-adjustments/src/index.ts",
       ),
+      "@tenon/module-expense-reports": path.resolve(
+        __dirname,
+        "packages/modules/expense-reports/src/index.ts",
+      ),
+      "@tenon/module-payroll-runs": path.resolve(
+        __dirname,
+        "packages/modules/payroll-runs/src/index.ts",
+      ),
+      "@tenon/api": path.resolve(__dirname, "apps/api/src/index.ts"),
       "@tenon/desktop": path.resolve(__dirname, "apps/desktop/src/index.ts"),
       "@tenon/mobile": path.resolve(__dirname, "apps/mobile/src/index.ts"),
     },

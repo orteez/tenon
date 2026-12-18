@@ -43,6 +43,14 @@ export default defineConfig({
         __dirname,
         "../../packages/modules/inventory-adjustments/src/index.ts",
       ),
+      "@tenon/module-expense-reports": path.resolve(
+        __dirname,
+        "../../packages/modules/expense-reports/src/index.ts",
+      ),
+      "@tenon/module-payroll-runs": path.resolve(
+        __dirname,
+        "../../packages/modules/payroll-runs/src/index.ts",
+      ),
     },
   },
 });

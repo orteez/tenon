@@ -1,14 +1,25 @@
 import {
   type Actor,
+  type FinancialStatements,
+  type OutboxEventRow,
+  type PgBossLike,
   UnbalancedLedgerError,
   ValidationError,
   createKernelApp,
   createRecord,
+  dispatchPendingOutboxEvents,
   executeTransition,
+  getFinancialStatements,
+  listOutboxEvents,
   postJournalEntry,
+  seedChartOfAccounts,
 } from "@tenon/kernel";
 import { defineModule } from "@tenon/manifest-sdk";
-import { assertKernelInvariants, createSimEnvironment } from "@tenon/sim-harness";
+import {
+  InvariantViolationError,
+  assertKernelInvariants,
+  createSimEnvironment,
+} from "@tenon/sim-harness";
 import { describe, expect, it } from "vitest";
 
 const miniManifest = defineModule({
@@ -110,6 +121,7 @@ describe("@tenon/kernel core invariants", () => {
 
       const report = await assertKernelInvariants(env.db, [miniManifest]);
       expect(report.journalEntryCount).toBe(0);
+      expect(report.outboxEventCount).toBe(0);
     } finally {
       await env.close();
     }
@@ -145,7 +157,7 @@ describe("@tenon/kernel core invariants", () => {
       expect(createRes.status).toBe(201);
       const created = (await createRes.json()) as { record: { id: string } };
 
-      // Unauthorized transition via HTTP -> 403
+      // Unauthorized transition via HTTP -> 403 and no outbox event emitted
       const deniedRes = await app.request(
         `/api/modules/expense-claims/records/${created.record.id}/transitions/reimburse`,
         {
@@ -159,6 +171,7 @@ describe("@tenon/kernel core invariants", () => {
         },
       );
       expect(deniedRes.status).toBe(403);
+      expect(await listOutboxEvents(env.db)).toHaveLength(0);
 
       // Authorized transition
       const trResult = await executeTransition(env.db, miniManifest, {
@@ -168,6 +181,19 @@ describe("@tenon/kernel core invariants", () => {
         idempotencyKey: "reimb_exp_100",
       });
       expect(trResult.record.state).toBe("paid");
+      expect(trResult.outboxEvent.topic).toBe("tenon.transition.executed");
+      expect(trResult.outboxEvent.auditLogId).toBe(trResult.auditLog.id);
+      expect(trResult.outboxEvent.idempotencyKey).toBe("reimb_exp_100:outbox");
+      expect(trResult.outboxEvent.status).toBe("pending");
+      expect(trResult.outboxEvent.payload).toEqual({
+        moduleId: "expense-claims",
+        recordId: created.record.id,
+        transitionId: "reimburse",
+        fromState: "draft",
+        toState: "paid",
+        actorId: controller.id,
+        journalEntryIds: trResult.journalEntries.map((j) => j.entry.id),
+      });
 
       const tbRes = await app.request("/api/ledger/trial-balance");
       expect(tbRes.status).toBe(200);
@@ -175,7 +201,238 @@ describe("@tenon/kernel core invariants", () => {
       expect(tb.isBalanced).toBe(true);
       expect(tb.totalDebitCents).toBe(4200);
 
+      // GET /api/ledger/statements
+      const stmtRes = await app.request("/api/ledger/statements");
+      expect(stmtRes.status).toBe(200);
+      const stmt = (await stmtRes.json()) as FinancialStatements;
+      expect(stmt.incomeStatement.totalRevenueCents).toBe(0);
+      expect(stmt.incomeStatement.totalExpenseCents).toBe(4200);
+      expect(stmt.incomeStatement.netIncomeCents).toBe(-4200);
+      expect(stmt.balanceSheet.totalAssetsCents).toBe(-4200);
+      expect(stmt.balanceSheet.retainedEarningsCents).toBe(-4200);
+      expect(stmt.balanceSheet.totalLiabilitiesAndEquityCents).toBe(-4200);
+      expect(stmt.balanceSheet.equationHolds).toBe(true);
+
+      // GET /api/outbox
+      const outboxRes = await app.request("/api/outbox");
+      expect(outboxRes.status).toBe(200);
+      const outboxBody = (await outboxRes.json()) as { events: OutboxEventRow[] };
+      expect(outboxBody.events).toHaveLength(1);
+      expect(outboxBody.events[0]?.id).toBe(trResult.outboxEvent.id);
+      expect(outboxBody.events[0]?.status).toBe("pending");
+
+      const report = await assertKernelInvariants(env.db, [miniManifest]);
+      expect(report.outboxEventCount).toBe(1);
+    } finally {
+      await env.close();
+    }
+  });
+
+  it("dispatches pending outbox events FIFO via PgBossLike with retry and dead-letter handling", async () => {
+    const env = await createSimEnvironment([miniManifest]);
+    try {
+      const rec1 = await createRecord(
+        env.db,
+        miniManifest,
+        { data: { claimNumber: "EXP-201", amountCents: 1500 } },
+        employee,
+      );
+      const tr1 = await executeTransition(env.db, miniManifest, {
+        recordId: rec1.record.id,
+        transitionId: "reimburse",
+        actor: controller,
+        idempotencyKey: "key_201",
+      });
+
+      const rec2 = await createRecord(
+        env.db,
+        miniManifest,
+        { data: { claimNumber: "EXP-202", amountCents: 2500 } },
+        employee,
+      );
+      const tr2 = await executeTransition(env.db, miniManifest, {
+        recordId: rec2.record.id,
+        transitionId: "reimburse",
+        actor: controller,
+      });
+
+      // Default idempotencyKey format when caller omits idempotencyKey
+      expect(tr2.outboxEvent.idempotencyKey).toBe(`out_${tr2.auditLog.id}`);
+
+      // 1. Success path: FIFO dispatch with singletonKey + retryLimit
+      const sentCalls: Array<{
+        queue: string;
+        data: Record<string, unknown>;
+        options?: { singletonKey?: string; retryLimit?: number };
+      }> = [];
+      const okBoss: PgBossLike = {
+        async send(queue, data, options) {
+          sentCalls.push({ queue, data, options });
+          return `job_${sentCalls.length}`;
+        },
+      };
+
+      const dispatchRes = await dispatchPendingOutboxEvents(env.db, okBoss, { batchSize: 10 });
+      expect(dispatchRes).toEqual({ dispatched: 2, failed: 0, scanned: 2 });
+      expect(sentCalls).toHaveLength(2);
+      expect(sentCalls[0]?.queue).toBe("tenon.transition.executed");
+      expect(sentCalls[0]?.data.recordId).toBe(rec1.record.id);
+      expect(sentCalls[0]?.options).toEqual({
+        singletonKey: tr1.outboxEvent.idempotencyKey,
+        retryLimit: 5,
+      });
+      expect(sentCalls[1]?.data.recordId).toBe(rec2.record.id);
+
+      const dispatchedEvents = await listOutboxEvents(env.db, { status: "dispatched" });
+      expect(dispatchedEvents).toHaveLength(2);
+      for (const evt of dispatchedEvents) {
+        expect(evt.dispatchedAt).toBeInstanceOf(Date);
+        expect(evt.lastError).toBeNull();
+        expect(evt.attempts).toBe(1);
+      }
+
+      // Re-running dispatcher finds 0 pending events
+      const emptyRes = await dispatchPendingOutboxEvents(env.db, okBoss);
+      expect(emptyRes).toEqual({ dispatched: 0, failed: 0, scanned: 0 });
+
+      // 2. Retry and permanent failure after 5 attempts
+      const rec3 = await createRecord(
+        env.db,
+        miniManifest,
+        { data: { claimNumber: "EXP-203", amountCents: 3500 } },
+        employee,
+      );
+      await executeTransition(env.db, miniManifest, {
+        recordId: rec3.record.id,
+        transitionId: "reimburse",
+        actor: controller,
+      });
+
+      const failingBoss: PgBossLike = {
+        async send() {
+          throw new Error("pg-boss connection refused");
+        },
+      };
+
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        const res = await dispatchPendingOutboxEvents(env.db, failingBoss);
+        expect(res).toEqual({ dispatched: 0, failed: 1, scanned: 1 });
+        const pendingRows = await listOutboxEvents(env.db, { status: "pending" });
+        expect(pendingRows).toHaveLength(1);
+        expect(pendingRows[0]?.attempts).toBe(attempt);
+        expect(pendingRows[0]?.lastError).toBe("pg-boss connection refused");
+        expect(pendingRows[0]?.dispatchedAt).toBeNull();
+      }
+
+      // 5th failure transitions status to "failed"
+      const fifthRes = await dispatchPendingOutboxEvents(env.db, failingBoss);
+      expect(fifthRes).toEqual({ dispatched: 0, failed: 1, scanned: 1 });
+
+      const failedRows = await listOutboxEvents(env.db, { status: "failed" });
+      expect(failedRows).toHaveLength(1);
+      expect(failedRows[0]?.attempts).toBe(5);
+      expect(failedRows[0]?.lastError).toBe("pg-boss connection refused");
+
+      // Subsequent polls skip failed events
+      const sixthRes = await dispatchPendingOutboxEvents(env.db, failingBoss);
+      expect(sixthRes).toEqual({ dispatched: 0, failed: 0, scanned: 0 });
+
+      const report = await assertKernelInvariants(env.db, [miniManifest]);
+      expect(report.outboxEventCount).toBe(3);
+    } finally {
+      await env.close();
+    }
+  });
+
+  it("computes live financial statements satisfying Assets = Liabilities + Equity + Net Income and enforces outbox atomicity", async () => {
+    const env = await createSimEnvironment([miniManifest]);
+    try {
+      await seedChartOfAccounts(env.db, [
+        { code: "1200", name: "Accounts Receivable", type: "asset", normalBalance: "debit" },
+        { code: "2000", name: "Accounts Payable", type: "liability", normalBalance: "credit" },
+        { code: "3000", name: "Owner Equity", type: "equity", normalBalance: "credit" },
+        { code: "4000", name: "Services Revenue", type: "revenue", normalBalance: "credit" },
+      ]);
+
+      const rec = await createRecord(
+        env.db,
+        miniManifest,
+        { data: { claimNumber: "EXP-301", amountCents: 3000 } },
+        employee,
+      );
+
+      // Capital contribution: DR Cash 50,000 / CR Owner Equity 50,000
+      await postJournalEntry(env.db, {
+        moduleId: miniManifest.id,
+        recordId: rec.record.id,
+        transitionId: "seed_capital",
+        postingDate: new Date("2026-06-01T00:00:00.000Z"),
+        description: "Initial capital",
+        actorId: controller.id,
+        lines: [
+          { accountCode: "1000", side: "debit", amountCents: 50_000 },
+          { accountCode: "3000", side: "credit", amountCents: 50_000 },
+        ],
+      });
+
+      // Revenue earned on credit: DR AR 20,000 / CR Revenue 20,000
+      await postJournalEntry(env.db, {
+        moduleId: miniManifest.id,
+        recordId: rec.record.id,
+        transitionId: "seed_revenue",
+        postingDate: new Date("2026-06-02T00:00:00.000Z"),
+        description: "Client billing",
+        actorId: controller.id,
+        lines: [
+          { accountCode: "1200", side: "debit", amountCents: 20_000 },
+          { accountCode: "4000", side: "credit", amountCents: 20_000 },
+        ],
+      });
+
+      // Accrued payable: DR Travel Expense 5,000 / CR AP 5,000
+      await postJournalEntry(env.db, {
+        moduleId: miniManifest.id,
+        recordId: rec.record.id,
+        transitionId: "seed_ap",
+        postingDate: new Date("2026-06-03T00:00:00.000Z"),
+        description: "Vendor invoice",
+        actorId: controller.id,
+        lines: [
+          { accountCode: "6100", side: "debit", amountCents: 5_000 },
+          { accountCode: "2000", side: "credit", amountCents: 5_000 },
+        ],
+      });
+
+      // Real transition: DR Travel Expense 3,000 / CR Cash 3,000
+      await executeTransition(env.db, miniManifest, {
+        recordId: rec.record.id,
+        transitionId: "reimburse",
+        actor: controller,
+      });
+
+      const statements = await getFinancialStatements(env.db);
+
+      // Income Statement: Revenue 20,000 - Expense (5,000 + 3,000) = Net Income 12,000
+      expect(statements.incomeStatement.totalRevenueCents).toBe(20_000);
+      expect(statements.incomeStatement.totalExpenseCents).toBe(8_000);
+      expect(statements.incomeStatement.netIncomeCents).toBe(12_000);
+
+      // Balance Sheet: Assets (Cash 47,000 + AR 20,000 = 67,000)
+      //                = Liabilities (5,000) + Equity (50,000) + Retained Earnings (12,000) = 67,000
+      expect(statements.balanceSheet.totalAssetsCents).toBe(67_000);
+      expect(statements.balanceSheet.totalLiabilitiesCents).toBe(5_000);
+      expect(statements.balanceSheet.totalEquityCents).toBe(50_000);
+      expect(statements.balanceSheet.retainedEarningsCents).toBe(12_000);
+      expect(statements.balanceSheet.totalLiabilitiesAndEquityCents).toBe(67_000);
+      expect(statements.balanceSheet.equationHolds).toBe(true);
+
       await assertKernelInvariants(env.db, [miniManifest]);
+
+      // Outbox atomicity invariant catches deleted outbox row
+      await env.pglite.exec("DELETE FROM outbox_events;");
+      await expect(assertKernelInvariants(env.db, [miniManifest])).rejects.toBeInstanceOf(
+        InvariantViolationError,
+      );
     } finally {
       await env.close();
     }

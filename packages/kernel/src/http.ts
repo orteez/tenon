@@ -18,7 +18,10 @@ import {
   listJournalEntries,
   setFiscalPeriodStatus,
 } from "./ledger.js";
+import { listOutboxEvents } from "./outbox.js";
 import type { Actor } from "./rbac.js";
+import { getFinancialStatements } from "./reports.js";
+import type { OutboxEventStatus } from "./schema.js";
 
 export interface KernelAppOptions {
   db: KernelDatabase;
@@ -205,9 +208,39 @@ export function createKernelApp(options: KernelAppOptions): Hono {
     return c.json(trialBalance);
   });
 
+  app.get("/api/ledger/statements", async (c) => {
+    const statements = await getFinancialStatements(options.db);
+    return c.json(statements);
+  });
+
   app.get("/api/ledger/entries", async (c) => {
     const entries = await listJournalEntries(options.db);
     return c.json({ entries });
+  });
+
+  app.get("/api/outbox", async (c) => {
+    const rawStatus = c.req.query("status");
+    const rawLimit = c.req.query("limit");
+
+    let status: OutboxEventStatus | undefined;
+    if (rawStatus !== undefined && rawStatus.length > 0) {
+      if (rawStatus !== "pending" && rawStatus !== "dispatched" && rawStatus !== "failed") {
+        throw new ValidationError(`Invalid outbox status filter "${rawStatus}"`);
+      }
+      status = rawStatus;
+    }
+
+    let limit: number | undefined;
+    if (rawLimit !== undefined && rawLimit.length > 0) {
+      const parsed = Number.parseInt(rawLimit, 10);
+      if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+        throw new ValidationError(`Invalid outbox limit "${rawLimit}"`);
+      }
+      limit = parsed;
+    }
+
+    const events = await listOutboxEvents(options.db, { status, limit });
+    return c.json({ events });
   });
 
   app.get("/api/periods", async (c) => {

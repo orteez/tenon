@@ -10,6 +10,22 @@
         "vitest": "^3.0.5",
       },
     },
+    "apps/api": {
+      "name": "@tenon/api",
+      "version": "0.1.0",
+      "dependencies": {
+        "@tenon/kernel": "workspace:*",
+        "@tenon/manifest-sdk": "workspace:*",
+        "@tenon/module-expense-reports": "workspace:*",
+        "@tenon/module-inventory-adjustments": "workspace:*",
+        "@tenon/module-payroll-runs": "workspace:*",
+        "@tenon/module-purchase-orders": "workspace:*",
+        "@tenon/module-sales-invoices": "workspace:*",
+        "@tenon/sim-harness": "workspace:*",
+        "hono": "^4.7.2",
+        "zod": "^3.24.2",
+      },
+    },
     "apps/desktop": {
       "name": "@tenon/desktop",
       "version": "0.1.0",
@@ -38,7 +54,9 @@
         "@tanstack/react-table": "^8.21.2",
         "@tenon/kernel": "workspace:*",
         "@tenon/manifest-sdk": "workspace:*",
+        "@tenon/module-expense-reports": "workspace:*",
         "@tenon/module-inventory-adjustments": "workspace:*",
+        "@tenon/module-payroll-runs": "workspace:*",
         "@tenon/module-purchase-orders": "workspace:*",
         "@tenon/module-sales-invoices": "workspace:*",
         "@tenon/sim-harness": "workspace:*",
@@ -52,6 +70,18 @@
         "@vitejs/plugin-react": "^4.3.4",
         "tailwindcss": "^4.0.9",
         "vite": "^6.1.1",
+      },
+    },
+    "packages/cli": {
+      "name": "@tenon/cli",
+      "version": "0.1.0",
+      "bin": {
+        "tenon": "./src/bin.ts",
+      },
+      "dependencies": {
+        "@tenon/kernel": "workspace:*",
+        "@tenon/manifest-sdk": "workspace:*",
+        "@tenon/sim-harness": "workspace:*",
       },
     },
     "packages/kernel": {
@@ -71,8 +101,30 @@
         "zod": "^3.24.2",
       },
     },
+    "packages/modules/expense-reports": {
+      "name": "@tenon/module-expense-reports",
+      "version": "0.1.0",
+      "dependencies": {
+        "@tenon/manifest-sdk": "workspace:*",
+      },
+      "devDependencies": {
+        "@tenon/kernel": "workspace:*",
+        "@tenon/sim-harness": "workspace:*",
+      },
+    },
     "packages/modules/inventory-adjustments": {
       "name": "@tenon/module-inventory-adjustments",
+      "version": "0.1.0",
+      "dependencies": {
+        "@tenon/manifest-sdk": "workspace:*",
+      },
+      "devDependencies": {
+        "@tenon/kernel": "workspace:*",
+        "@tenon/sim-harness": "workspace:*",
+      },
+    },
+    "packages/modules/payroll-runs": {
+      "name": "@tenon/module-payroll-runs",
       "version": "0.1.0",
       "dependencies": {
         "@tenon/manifest-sdk": "workspace:*",
@@ -329,6 +381,10 @@
 
     "@tanstack/table-core": ["@tanstack/table-core@8.21.3", "", {}, "sha512-ldZXEhOBb8Is7xLs01fR3YEc3DERiz5silj8tnGkFZytt1abEvl/GhUmCE0PMLaMPTa3Jk4HbKmRlHmu+gCftg=="],
 
+    "@tenon/api": ["@tenon/api@workspace:apps/api"],
+
+    "@tenon/cli": ["@tenon/cli@workspace:packages/cli"],
+
     "@tenon/desktop": ["@tenon/desktop@workspace:apps/desktop"],
 
     "@tenon/kernel": ["@tenon/kernel@workspace:packages/kernel"],
@@ -337,7 +393,11 @@
 
     "@tenon/mobile": ["@tenon/mobile@workspace:apps/mobile"],
 
+    "@tenon/module-expense-reports": ["@tenon/module-expense-reports@workspace:packages/modules/expense-reports"],
+
     "@tenon/module-inventory-adjustments": ["@tenon/module-inventory-adjustments@workspace:packages/modules/inventory-adjustments"],
+
+    "@tenon/module-payroll-runs": ["@tenon/module-payroll-runs@workspace:packages/modules/payroll-runs"],
 
     "@tenon/module-purchase-orders": ["@tenon/module-purchase-orders@workspace:packages/modules/purchase-orders"],
 

@@ -7,10 +7,12 @@ import {
   formatMoneyCents,
 } from "@tenon/manifest-sdk";
 import {
+  Activity,
   BookOpen,
   Boxes,
   CheckCircle2,
   Code2,
+  FileSpreadsheet,
   FlaskConical,
   Lock,
   LockOpen,
@@ -22,9 +24,11 @@ import {
   type ActorIdentity,
   ApiError,
   createModuleRecord,
+  fetchFinancialStatements,
   fetchJournalEntries,
   fetchModuleRecords,
   fetchModules,
+  fetchOutboxEvents,
   fetchPeriods,
   fetchRecordDetail,
   fetchTrialBalance,
@@ -33,9 +37,15 @@ import {
   updatePeriodStatus,
 } from "./lib/api.js";
 import { CollectionView, MetricStrip, RecordDetail } from "./primitives/index.js";
+import {
+  type FinancialStatementsDto,
+  FinancialStatementsView,
+  type OutboxEventDto,
+  OutboxMonitorView,
+} from "./reports/index.js";
 import { FactoryStudio } from "./studio/index.js";
 
-type ShellView = "module" | "ledger" | "manifest" | "studio";
+type ShellView = "module" | "ledger" | "statements" | "outbox" | "manifest" | "studio";
 
 function buildActorsFromManifest(manifest: ModuleManifest | undefined): ActorIdentity[] {
   if (!manifest) {
@@ -134,6 +144,18 @@ export function App() {
     queryFn: () => fetchJournalEntries(bootstrapActor),
   });
 
+  const statementsQuery = useQuery({
+    queryKey: ["financial-statements"],
+    enabled: activeView === "statements",
+    queryFn: () => fetchFinancialStatements<FinancialStatementsDto>(bootstrapActor),
+  });
+
+  const outboxQuery = useQuery({
+    queryKey: ["outbox-events"],
+    enabled: activeView === "outbox",
+    queryFn: () => fetchOutboxEvents<OutboxEventDto>(bootstrapActor),
+  });
+
   const periodsQuery = useQuery({
     queryKey: ["periods"],
     queryFn: () => fetchPeriods(bootstrapActor),
@@ -147,6 +169,8 @@ export function App() {
       queryClient.invalidateQueries({ queryKey: ["record-detail"] }),
       queryClient.invalidateQueries({ queryKey: ["trial-balance"] }),
       queryClient.invalidateQueries({ queryKey: ["journal-entries"] }),
+      queryClient.invalidateQueries({ queryKey: ["financial-statements"] }),
+      queryClient.invalidateQueries({ queryKey: ["outbox-events"] }),
       queryClient.invalidateQueries({ queryKey: ["periods"] }),
     ]);
   };
@@ -297,6 +321,32 @@ export function App() {
                 General Ledger
               </button>
               <button
+                id="nav-financial-statements"
+                type="button"
+                onClick={() => setActiveView("statements")}
+                className={`flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium transition-colors ${
+                  activeView === "statements"
+                    ? "bg-stone-900 text-white"
+                    : "text-stone-700 hover:bg-stone-100"
+                }`}
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5 opacity-80" />
+                Financial Statements
+              </button>
+              <button
+                id="nav-outbox-events"
+                type="button"
+                onClick={() => setActiveView("outbox")}
+                className={`flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium transition-colors ${
+                  activeView === "outbox"
+                    ? "bg-stone-900 text-white"
+                    : "text-stone-700 hover:bg-stone-100"
+                }`}
+              >
+                <Activity className="h-3.5 w-3.5 opacity-80" />
+                Outbox Events
+              </button>
+              <button
                 id="nav-manifest-contract"
                 type="button"
                 onClick={() => setActiveView("manifest")}
@@ -354,20 +404,28 @@ export function App() {
             <h1 className="text-sm font-semibold tracking-tight text-stone-900">
               {activeView === "ledger"
                 ? "Double-Entry General Ledger"
-                : activeView === "studio"
-                  ? "Factory Studio"
-                  : activeView === "manifest"
-                    ? `${activeManifest?.name ?? "Module"} — Manifest Contract`
-                    : (activeManifest?.surfaces.web.collection.title ?? "Loading...")}
+                : activeView === "statements"
+                  ? "Financial Statements"
+                  : activeView === "outbox"
+                    ? "Transactional Outbox"
+                    : activeView === "studio"
+                      ? "Factory Studio"
+                      : activeView === "manifest"
+                        ? `${activeManifest?.name ?? "Module"} — Manifest Contract`
+                        : (activeManifest?.surfaces.web.collection.title ?? "Loading...")}
             </h1>
             <p className="text-xs text-stone-500">
               {activeView === "ledger"
                 ? "Immutable kernel trial balance and balanced journal entries across all modules"
-                : activeView === "studio"
-                  ? "Live ModuleManifest validation, GL blueprint, and primitive sandbox"
-                  : activeView === "manifest"
-                    ? "Zero custom UI screens — every table, form, state button, and GL hook is derived from this schema"
-                    : activeManifest?.surfaces.web.collection.subtitle}
+                : activeView === "statements"
+                  ? "Live Income Statement (P&L) and Balance Sheet verifying Assets = Liabilities + Equity + Net Income"
+                  : activeView === "outbox"
+                    ? "Atomic pg-boss transition events written inside every kernel state-machine transaction"
+                    : activeView === "studio"
+                      ? "Live ModuleManifest validation, GL blueprint, and primitive sandbox"
+                      : activeView === "manifest"
+                        ? "Zero custom UI screens — every table, form, state button, and GL hook is derived from this schema"
+                        : activeManifest?.surfaces.web.collection.subtitle}
             </p>
           </div>
 
@@ -646,6 +704,15 @@ export function App() {
               </pre>
             </div>
           )}
+          {activeView === "statements" &&
+            (statementsQuery.data ? (
+              <FinancialStatementsView statements={statementsQuery.data} />
+            ) : (
+              <div className="rounded-lg border border-stone-200 bg-white p-8 text-center text-xs text-stone-400">
+                Loading live financial statements from kernel...
+              </div>
+            ))}
+          {activeView === "outbox" && <OutboxMonitorView events={outboxQuery.data ?? []} />}
           {activeView === "studio" && manifests.length > 0 && (
             <FactoryStudio manifests={manifests} />
           )}

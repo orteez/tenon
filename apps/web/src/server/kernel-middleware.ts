@@ -1,10 +1,12 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createKernelApp, createRecord, executeTransition } from "@tenon/kernel";
 import type { ModuleManifest, RecordData, RecordLines } from "@tenon/manifest-sdk";
+import { EXPENSE_REPORT_SEEDS, expenseReportsManifest } from "@tenon/module-expense-reports";
 import {
   INVENTORY_ADJUSTMENT_SEEDS,
   inventoryAdjustmentsManifest,
 } from "@tenon/module-inventory-adjustments";
+import { PAYROLL_RUN_SEEDS, payrollRunsManifest } from "@tenon/module-payroll-runs";
 import { PURCHASE_ORDER_SEEDS, purchaseOrdersManifest } from "@tenon/module-purchase-orders";
 import { SALES_INVOICE_SEEDS, salesInvoicesManifest } from "@tenon/module-sales-invoices";
 import { createSimEnvironment } from "@tenon/sim-harness";
@@ -59,14 +61,15 @@ async function seedModuleRecords(
 
 /**
  * Boots an in-memory PGlite database + immutable @tenon/kernel Hono router
- * hosting all installed vertical modules (Purchase Orders, Sales Invoices,
- * Inventory Adjustments) on the single shared Double-Entry General Ledger.
+ * hosting all 5 installed vertical modules on the single shared Double-Entry GL.
  */
 export async function createKernelDevMiddleware(): Promise<ConnectMiddleware> {
   const manifests: ModuleManifest[] = [
     purchaseOrdersManifest,
     salesInvoicesManifest,
     inventoryAdjustmentsManifest,
+    expenseReportsManifest,
+    payrollRunsManifest,
   ];
   const env = await createSimEnvironment(manifests);
 
@@ -84,6 +87,16 @@ export async function createKernelDevMiddleware(): Promise<ConnectMiddleware> {
     id: "actor_warehouse",
     name: "Devon Brooks",
     roles: ["warehouse"],
+  });
+  await seedModuleRecords(env.db, expenseReportsManifest, EXPENSE_REPORT_SEEDS, {
+    id: "actor_employee",
+    name: "Maya Lin",
+    roles: ["employee"],
+  });
+  await seedModuleRecords(env.db, payrollRunsManifest, PAYROLL_RUN_SEEDS, {
+    id: "actor_payroll_clerk",
+    name: "Jordan Reyes",
+    roles: ["payroll_clerk"],
   });
 
   const app = createKernelApp({

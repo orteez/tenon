@@ -3,5 +3,7 @@ export * from "./engine.js";
 export * from "./errors.js";
 export * from "./http.js";
 export * from "./ledger.js";
+export * from "./outbox.js";
 export * from "./rbac.js";
+export * from "./reports.js";
 export * from "./schema.js";

@@ -107,6 +107,33 @@ export const auditLogs = pgTable(
   (t) => [index("idx_audit_logs_record").on(t.moduleId, t.recordId)],
 );
 
+export type OutboxEventStatus = "pending" | "dispatched" | "failed";
+
+export const outboxEvents = pgTable(
+  "outbox_events",
+  {
+    id: text("id").primaryKey(),
+    topic: text("topic").notNull(),
+    moduleId: text("module_id").notNull(),
+    recordId: text("record_id").notNull(),
+    transitionId: text("transition_id").notNull(),
+    auditLogId: text("audit_log_id")
+      .notNull()
+      .references(() => auditLogs.id),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+    idempotencyKey: text("idempotency_key").notNull().unique(),
+    status: text("status").$type<OutboxEventStatus>().notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    dispatchedAt: timestamp("dispatched_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("idx_outbox_events_status_created").on(t.status, t.createdAt),
+    index("idx_outbox_events_audit_log").on(t.auditLogId),
+  ],
+);
+
 export const kernelSchema = {
   accounts,
   fiscalPeriods,
@@ -114,6 +141,7 @@ export const kernelSchema = {
   journalLines,
   moduleRecords,
   auditLogs,
+  outboxEvents,
 };
 
 export type AccountRow = typeof accounts.$inferSelect;
@@ -122,6 +150,7 @@ export type JournalEntryRow = typeof journalEntries.$inferSelect;
 export type JournalLineRow = typeof journalLines.$inferSelect;
 export type ModuleRecordRow = typeof moduleRecords.$inferSelect;
 export type AuditLogRow = typeof auditLogs.$inferSelect;
+export type OutboxEventRow = typeof outboxEvents.$inferSelect;
 
 /**
  * Authoritative PostgreSQL DDL for the immutable kernel schema,
@@ -215,6 +244,27 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_record
   ON audit_logs (module_id, record_id);
+
+CREATE TABLE IF NOT EXISTS outbox_events (
+  id TEXT PRIMARY KEY,
+  topic TEXT NOT NULL,
+  module_id TEXT NOT NULL,
+  record_id TEXT NOT NULL,
+  transition_id TEXT NOT NULL,
+  audit_log_id TEXT NOT NULL REFERENCES audit_logs(id),
+  payload JSONB NOT NULL,
+  idempotency_key TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'dispatched', 'failed')),
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  dispatched_at TIMESTAMPTZ,
+  last_error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_outbox_events_status_created
+  ON outbox_events (status, created_at);
+CREATE INDEX IF NOT EXISTS idx_outbox_events_audit_log
+  ON outbox_events (audit_log_id);
 `;
 
 export interface SqlExecClient {
