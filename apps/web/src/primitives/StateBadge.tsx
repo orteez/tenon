@@ -26,7 +26,7 @@ export function StateBadge({
   const tone: StateTone = stateDef?.tone ?? "neutral";
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium tracking-tight ${TONE_CLASSES[tone]}`}
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-0.5 text-xs font-medium tracking-tight ${TONE_CLASSES[tone]}`}
     >
       <span className={`h-1.5 w-1.5 rounded-full ${DOT_CLASSES[tone]}`} />
       {stateDef?.label ?? fallback}

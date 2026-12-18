@@ -7,15 +7,19 @@ Open-source, AI-forward ERP & Software Module Factory.
 ## Monorepo Layout
 
 ```
-├── docs/adr/                     # Versioned Architecture Decision Records (ADRs)
+├── docs/adr/                          # Versioned Architecture Decision Records (ADRs)
 ├── packages/
-│   ├── kernel/                   # IMMUTABLE (@tenon/kernel) — Double-entry GL, RBAC, period locks, transition runner, audit log, Hono router
-│   ├── manifest-sdk/             # IMMUTABLE (@tenon/manifest-sdk) — ModuleManifest TypeScript types, Zod validators, derived computations
-│   ├── sim-harness/              # IMMUTABLE (@tenon/sim-harness) — PGlite simulation env, assertKernelInvariants(), fast-check fuzzer
-│   └── modules/
-│       └── purchase-orders/      # AGENT-WRITABLE (@tenon/module-purchase-orders) — First vertical wedge module
+│   ├── kernel/                        # IMMUTABLE (@tenon/kernel) — Double-entry GL, RBAC, period locks, transition runner, audit log, Hono router
+│   ├── manifest-sdk/                  # IMMUTABLE (@tenon/manifest-sdk) — ModuleManifest TypeScript types, Zod validators, derived computations
+│   ├── sim-harness/                   # IMMUTABLE (@tenon/sim-harness) — PGlite simulation env, assertKernelInvariants(), fast-check fuzzer
+│   └── modules/                       # AGENT-WRITABLE isolated 5-file vertical slices
+│       ├── purchase-orders/           # Procure-to-Pay (Inventory / GRNI / AP / Cash)
+│       ├── sales-invoices/            # Order-to-Cash (AR / Revenue / Cash)
+│       └── inventory-adjustments/     # Cycle-Count & Shrinkage Write-Offs (Variance Expense / Inventory)
 └── apps/
-    └── web/                      # IMMUTABLE (@tenon/web) — React + Vite + Tailwind + TanStack Table/Query shell rendering 8 audited UI primitives
+    ├── web/                           # IMMUTABLE (@tenon/web) — 8 audited UI primitives + Factory Studio
+    ├── desktop/                       # IMMUTABLE (@tenon/desktop) — Tauri v2 wrapper + capability-gated Hardware Bridge
+    └── mobile/                        # IMMUTABLE (@tenon/mobile) — Expo + expo-sqlite Offline Intent Queue
 ```
 
 ## Architecture Decision Records
@@ -26,6 +30,8 @@ All core invariants and architectural contracts are versioned in [`docs/adr/`](.
 - [ADR-0002](./docs/adr/0002-declarative-module-manifest-contract.md) (`v1.0.0`): Declarative `ModuleManifest` Contract (`@tenon/manifest-sdk`)
 - [ADR-0003](./docs/adr/0003-deterministic-verification-harness.md) (`v1.0.0`): Deterministic Verification Harness (`@tenon/sim-harness`)
 - [ADR-0004](./docs/adr/0004-manifest-driven-ui-primitives.md) (`v1.0.0`): Manifest-Driven Renderer Shells & 8 Audited UI Primitives
+- [ADR-0005](./docs/adr/0005-multi-module-vertical-factory.md) (`v1.0.0`): Multi-Module Vertical Factory & Shared Chart of Accounts
+- [ADR-0006](./docs/adr/0006-multi-surface-shells-and-factory-studio.md) (`v1.0.0`): Multi-Surface Shells & Interactive Factory Studio
 
 ## Quick Start
 
@@ -34,7 +40,7 @@ bun install
 bun run dev:web
 ```
 
-`apps/web` embeds a live `@tenon/kernel` Hono router backed by in-memory PostgreSQL (`PGlite`) and renders installed modules purely from their `ModuleManifest` via the 8 audited UI primitives (`MetricStrip`, `CollectionView`, `RecordDetail`, `StateActionBar`, `LineItemEditor`, `DiffApprovalCard`, `CaptureInput`, `AuditTimeline`).
+`apps/web` embeds a live `@tenon/kernel` Hono router backed by in-memory PostgreSQL (`PGlite`) hosting all three vertical modules on a shared Double-Entry General Ledger, rendered purely from their `ModuleManifest` via the 8 audited UI primitives plus **Factory Studio**.
 
 ## CI Gate
 

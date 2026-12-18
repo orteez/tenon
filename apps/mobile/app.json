@@ -1,0 +1,22 @@
+{
+  "expo": {
+    "name": "tenon Mobile",
+    "slug": "tenon-mobile",
+    "version": "0.1.0",
+    "scheme": "tenon",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "dev.tenon.mobile"
+    },
+    "android": {
+      "package": "dev.tenon.mobile"
+    },
+    "plugins": ["expo-sqlite"],
+    "extra": {
+      "shell": "manifest-driven-offline-queue"
+    }
+  }
+}

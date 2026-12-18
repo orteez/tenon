@@ -22,7 +22,13 @@
       "@tenon/manifest-sdk": ["packages/manifest-sdk/src/index.ts"],
       "@tenon/kernel": ["packages/kernel/src/index.ts"],
       "@tenon/sim-harness": ["packages/sim-harness/src/index.ts"],
-      "@tenon/module-purchase-orders": ["packages/modules/purchase-orders/src/index.ts"]
+      "@tenon/module-purchase-orders": ["packages/modules/purchase-orders/src/index.ts"],
+      "@tenon/module-sales-invoices": ["packages/modules/sales-invoices/src/index.ts"],
+      "@tenon/module-inventory-adjustments": [
+        "packages/modules/inventory-adjustments/src/index.ts"
+      ],
+      "@tenon/desktop": ["apps/desktop/src/index.ts"],
+      "@tenon/mobile": ["apps/mobile/src/index.ts"]
     }
   },
   "include": [
@@ -34,5 +40,5 @@
     "apps/*/src/**/*.tsx",
     "vitest.config.ts"
   ],
-  "exclude": ["node_modules", "**/dist/**"]
+  "exclude": ["node_modules", "**/dist/**", "**/target/**"]
 }

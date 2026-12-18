@@ -1,6 +1,12 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createKernelApp, createRecord, executeTransition } from "@tenon/kernel";
+import type { ModuleManifest, RecordData, RecordLines } from "@tenon/manifest-sdk";
+import {
+  INVENTORY_ADJUSTMENT_SEEDS,
+  inventoryAdjustmentsManifest,
+} from "@tenon/module-inventory-adjustments";
 import { PURCHASE_ORDER_SEEDS, purchaseOrdersManifest } from "@tenon/module-purchase-orders";
+import { SALES_INVOICE_SEEDS, salesInvoicesManifest } from "@tenon/module-sales-invoices";
 import { createSimEnvironment } from "@tenon/sim-harness";
 
 type ConnectMiddleware = (
@@ -8,6 +14,18 @@ type ConnectMiddleware = (
   res: ServerResponse,
   next: () => void,
 ) => Promise<void>;
+
+interface GenericSeedRecord {
+  id: string;
+  data: RecordData;
+  lines: RecordLines;
+  targetTransitions: Array<{
+    transitionId: string;
+    actorId: string;
+    actorRoles: string[];
+    reason?: string;
+  }>;
+}
 
 async function readNodeRequestBody(req: IncomingMessage): Promise<Buffer | undefined> {
   if (req.method === "GET" || req.method === "HEAD") {
@@ -20,25 +38,16 @@ async function readNodeRequestBody(req: IncomingMessage): Promise<Buffer | undef
   return chunks.length > 0 ? Buffer.concat(chunks) : undefined;
 }
 
-/**
- * Boots an in-memory PGlite database + immutable @tenon/kernel Hono router
- * for local development in Vite so apps/web exercises real PostgreSQL transactions,
- * double-entry GL postings, period locks, and RBAC checks with zero external setup.
- */
-export async function createKernelDevMiddleware(): Promise<ConnectMiddleware> {
-  const manifests = [purchaseOrdersManifest];
-  const env = await createSimEnvironment(manifests);
-
-  // Seed realistic sample records through the real kernel API
-  for (const seed of PURCHASE_ORDER_SEEDS) {
-    await createRecord(
-      env.db,
-      purchaseOrdersManifest,
-      { id: seed.id, data: seed.data, lines: seed.lines },
-      { id: "actor_buyer", name: "Marcus Chen", roles: ["buyer"] },
-    );
+async function seedModuleRecords(
+  db: Awaited<ReturnType<typeof createSimEnvironment>>["db"],
+  manifest: ModuleManifest,
+  seeds: readonly GenericSeedRecord[],
+  creator: { id: string; name: string; roles: string[] },
+): Promise<void> {
+  for (const seed of seeds) {
+    await createRecord(db, manifest, { id: seed.id, data: seed.data, lines: seed.lines }, creator);
     for (const step of seed.targetTransitions) {
-      await executeTransition(env.db, purchaseOrdersManifest, {
+      await executeTransition(db, manifest, {
         recordId: seed.id,
         transitionId: step.transitionId,
         actor: { id: step.actorId, roles: step.actorRoles },
@@ -46,12 +55,42 @@ export async function createKernelDevMiddleware(): Promise<ConnectMiddleware> {
       });
     }
   }
+}
+
+/**
+ * Boots an in-memory PGlite database + immutable @tenon/kernel Hono router
+ * hosting all installed vertical modules (Purchase Orders, Sales Invoices,
+ * Inventory Adjustments) on the single shared Double-Entry General Ledger.
+ */
+export async function createKernelDevMiddleware(): Promise<ConnectMiddleware> {
+  const manifests: ModuleManifest[] = [
+    purchaseOrdersManifest,
+    salesInvoicesManifest,
+    inventoryAdjustmentsManifest,
+  ];
+  const env = await createSimEnvironment(manifests);
+
+  await seedModuleRecords(env.db, purchaseOrdersManifest, PURCHASE_ORDER_SEEDS, {
+    id: "actor_buyer",
+    name: "Marcus Chen",
+    roles: ["buyer"],
+  });
+  await seedModuleRecords(env.db, salesInvoicesManifest, SALES_INVOICE_SEEDS, {
+    id: "actor_ar_clerk",
+    name: "Hannah Park",
+    roles: ["ar_clerk"],
+  });
+  await seedModuleRecords(env.db, inventoryAdjustmentsManifest, INVENTORY_ADJUSTMENT_SEEDS, {
+    id: "actor_warehouse",
+    name: "Devon Brooks",
+    roles: ["warehouse"],
+  });
 
   const app = createKernelApp({
     db: env.db,
     manifests,
     defaultActor: {
-      id: "actor_finance_mgr",
+      id: "actor_finance_manager",
       name: "Elena Vance",
       roles: ["finance_manager"],
     },

@@ -11,6 +11,7 @@ import {
   Boxes,
   CheckCircle2,
   Code2,
+  FlaskConical,
   Lock,
   LockOpen,
   Shield,
@@ -32,8 +33,9 @@ import {
   updatePeriodStatus,
 } from "./lib/api.js";
 import { CollectionView, MetricStrip, RecordDetail } from "./primitives/index.js";
+import { FactoryStudio } from "./studio/index.js";
 
-type ShellView = "module" | "ledger" | "manifest";
+type ShellView = "module" | "ledger" | "manifest" | "studio";
 
 function buildActorsFromManifest(manifest: ModuleManifest | undefined): ActorIdentity[] {
   if (!manifest) {
@@ -307,6 +309,19 @@ export function App() {
                 <Code2 className="h-3.5 w-3.5 opacity-80" />
                 Manifest Contract
               </button>
+              <button
+                id="nav-factory-studio"
+                type="button"
+                onClick={() => setActiveView("studio")}
+                className={`flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium transition-colors ${
+                  activeView === "studio"
+                    ? "bg-stone-900 text-white"
+                    : "text-stone-700 hover:bg-stone-100"
+                }`}
+              >
+                <FlaskConical className="h-3.5 w-3.5 opacity-80" />
+                Factory Studio
+              </button>
             </div>
           </div>
         </nav>
@@ -339,16 +354,20 @@ export function App() {
             <h1 className="text-sm font-semibold tracking-tight text-stone-900">
               {activeView === "ledger"
                 ? "Double-Entry General Ledger"
-                : activeView === "manifest"
-                  ? `${activeManifest?.name ?? "Module"} — Manifest Contract`
-                  : (activeManifest?.surfaces.web.collection.title ?? "Loading...")}
+                : activeView === "studio"
+                  ? "Factory Studio"
+                  : activeView === "manifest"
+                    ? `${activeManifest?.name ?? "Module"} — Manifest Contract`
+                    : (activeManifest?.surfaces.web.collection.title ?? "Loading...")}
             </h1>
             <p className="text-xs text-stone-500">
               {activeView === "ledger"
                 ? "Immutable kernel trial balance and balanced journal entries across all modules"
-                : activeView === "manifest"
-                  ? "Zero custom UI screens — every table, form, state button, and GL hook is derived from this schema"
-                  : activeManifest?.surfaces.web.collection.subtitle}
+                : activeView === "studio"
+                  ? "Live ModuleManifest validation, GL blueprint, and primitive sandbox"
+                  : activeView === "manifest"
+                    ? "Zero custom UI screens — every table, form, state button, and GL hook is derived from this schema"
+                    : activeManifest?.surfaces.web.collection.subtitle}
             </p>
           </div>
 
@@ -626,6 +645,9 @@ export function App() {
                 {JSON.stringify(activeManifest, null, 2)}
               </pre>
             </div>
+          )}
+          {activeView === "studio" && manifests.length > 0 && (
+            <FactoryStudio manifests={manifests} />
           )}
         </main>
       </div>

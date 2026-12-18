@@ -10,6 +10,8 @@ This directory holds versioned Architecture Decision Records for **tenon**. Beca
 | [0002](./0002-declarative-module-manifest-contract.md) | Declarative `ModuleManifest` Contract (`@tenon/manifest-sdk`) | `1.0.0` | Accepted | 2026-12-17 |
 | [0003](./0003-deterministic-verification-harness.md) | Deterministic Verification Harness (`@tenon/sim-harness`) | `1.0.0` | Accepted | 2026-12-17 |
 | [0004](./0004-manifest-driven-ui-primitives.md) | Manifest-Driven Renderer Shells & 8 Audited UI Primitives | `1.0.0` | Accepted | 2026-12-17 |
+| [0005](./0005-multi-module-vertical-factory.md) | Multi-Module Vertical Factory & Shared Chart of Accounts | `1.0.0` | Accepted | 2026-12-17 |
+| [0006](./0006-multi-surface-shells-and-factory-studio.md) | Multi-Surface Shells & Interactive Factory Studio | `1.0.0` | Accepted | 2026-12-17 |
 
 ## Versioning & Lifecycle Policy
 

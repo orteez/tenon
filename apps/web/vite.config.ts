@@ -35,6 +35,14 @@ export default defineConfig({
         __dirname,
         "../../packages/modules/purchase-orders/src/index.ts",
       ),
+      "@tenon/module-sales-invoices": path.resolve(
+        __dirname,
+        "../../packages/modules/sales-invoices/src/index.ts",
+      ),
+      "@tenon/module-inventory-adjustments": path.resolve(
+        __dirname,
+        "../../packages/modules/inventory-adjustments/src/index.ts",
+      ),
     },
   },
 });

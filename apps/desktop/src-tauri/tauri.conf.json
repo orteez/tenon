@@ -1,0 +1,32 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "tenon Desktop",
+  "version": "0.1.0",
+  "identifier": "dev.tenon.erp",
+  "build": {
+    "beforeDevCommand": "bun --filter @tenon/web dev",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "bun --filter @tenon/web build",
+    "frontendDist": "../../web/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "tenon Desktop",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1024,
+        "minHeight": 680,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all"
+  }
+}

@@ -10,6 +10,24 @@
         "vitest": "^3.0.5",
       },
     },
+    "apps/desktop": {
+      "name": "@tenon/desktop",
+      "version": "0.1.0",
+      "dependencies": {
+        "@tenon/manifest-sdk": "workspace:*",
+      },
+    },
+    "apps/mobile": {
+      "name": "@tenon/mobile",
+      "version": "0.1.0",
+      "dependencies": {
+        "@tenon/manifest-sdk": "workspace:*",
+      },
+      "devDependencies": {
+        "@tenon/kernel": "workspace:*",
+        "@tenon/sim-harness": "workspace:*",
+      },
+    },
     "apps/web": {
       "name": "@tenon/web",
       "version": "0.1.0",
@@ -20,7 +38,9 @@
         "@tanstack/react-table": "^8.21.2",
         "@tenon/kernel": "workspace:*",
         "@tenon/manifest-sdk": "workspace:*",
+        "@tenon/module-inventory-adjustments": "workspace:*",
         "@tenon/module-purchase-orders": "workspace:*",
+        "@tenon/module-sales-invoices": "workspace:*",
         "@tenon/sim-harness": "workspace:*",
         "lucide-react": "^0.475.0",
         "react": "^19.0.0",
@@ -51,8 +71,30 @@
         "zod": "^3.24.2",
       },
     },
+    "packages/modules/inventory-adjustments": {
+      "name": "@tenon/module-inventory-adjustments",
+      "version": "0.1.0",
+      "dependencies": {
+        "@tenon/manifest-sdk": "workspace:*",
+      },
+      "devDependencies": {
+        "@tenon/kernel": "workspace:*",
+        "@tenon/sim-harness": "workspace:*",
+      },
+    },
     "packages/modules/purchase-orders": {
       "name": "@tenon/module-purchase-orders",
+      "version": "0.1.0",
+      "dependencies": {
+        "@tenon/manifest-sdk": "workspace:*",
+      },
+      "devDependencies": {
+        "@tenon/kernel": "workspace:*",
+        "@tenon/sim-harness": "workspace:*",
+      },
+    },
+    "packages/modules/sales-invoices": {
+      "name": "@tenon/module-sales-invoices",
       "version": "0.1.0",
       "dependencies": {
         "@tenon/manifest-sdk": "workspace:*",
@@ -287,11 +329,19 @@
 
     "@tanstack/table-core": ["@tanstack/table-core@8.21.3", "", {}, "sha512-ldZXEhOBb8Is7xLs01fR3YEc3DERiz5silj8tnGkFZytt1abEvl/GhUmCE0PMLaMPTa3Jk4HbKmRlHmu+gCftg=="],
 
+    "@tenon/desktop": ["@tenon/desktop@workspace:apps/desktop"],
+
     "@tenon/kernel": ["@tenon/kernel@workspace:packages/kernel"],
 
     "@tenon/manifest-sdk": ["@tenon/manifest-sdk@workspace:packages/manifest-sdk"],
 
+    "@tenon/mobile": ["@tenon/mobile@workspace:apps/mobile"],
+
+    "@tenon/module-inventory-adjustments": ["@tenon/module-inventory-adjustments@workspace:packages/modules/inventory-adjustments"],
+
     "@tenon/module-purchase-orders": ["@tenon/module-purchase-orders@workspace:packages/modules/purchase-orders"],
+
+    "@tenon/module-sales-invoices": ["@tenon/module-sales-invoices@workspace:packages/modules/sales-invoices"],
 
     "@tenon/sim-harness": ["@tenon/sim-harness@workspace:packages/sim-harness"],
 

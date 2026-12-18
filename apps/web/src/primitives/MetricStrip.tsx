@@ -17,7 +17,7 @@ export function MetricStrip({ manifest, records }: MetricStripProps) {
   return (
     <section
       aria-label={`${manifest.name} metrics`}
-      className="grid grid-cols-2 gap-3 lg:grid-cols-4"
+      className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4"
     >
       {metrics.map((metric) => {
         const filtered = metric.filterStates
@@ -44,12 +44,12 @@ export function MetricStrip({ manifest, records }: MetricStripProps) {
         return (
           <div
             key={metric.id}
-            className="rounded-lg border border-stone-200/90 bg-white px-4 py-3.5 shadow-2xs"
+            className="min-w-0 rounded-lg border border-stone-200/90 bg-white px-4 py-3.5 shadow-2xs"
           >
-            <div className="text-[11px] font-medium tracking-wider text-stone-500 uppercase">
+            <div className="truncate text-[11px] font-medium tracking-wider text-stone-500 uppercase">
               {metric.label}
             </div>
-            <div className="mt-1.5 text-2xl font-semibold tracking-tight text-stone-900 tabular-nums">
+            <div className="mt-1.5 truncate text-xl font-semibold tracking-tight text-stone-900 tabular-nums xl:text-2xl">
               {formatted}
             </div>
             {metric.filterStates && metric.filterStates.length > 0 && (
