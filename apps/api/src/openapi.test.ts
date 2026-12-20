@@ -172,6 +172,8 @@ describe("generateOpenApiSpec", () => {
       "debitCents",
       "creditCents",
       "balanceCents",
+      "normalBalance",
+      "isContra",
     ]);
     expect(schemas.AccountLedger?.required).toEqual([
       "accountCode",

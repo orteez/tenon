@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `TrialBalanceLine.normalBalance` and `TrialBalanceLine.isContra` (`@tenon/kernel`, OpenAPI), plus `naturalNormalBalance(type)`. Contra accounts such as `1510 Accumulated Depreciation` are flagged when their normal balance is opposite to their type's natural side.
+
+### Changed
+
+- Web Trial Balance shows contra accounts with a `CONTRA` tag and a parenthesized balance (`($300.00)`) so they read as reductions of their group.
+- CI uses `actions/checkout@v5` (Node 20 deprecation).
+
 ## [0.6.0] - 2026-12-19
 
 ### Added

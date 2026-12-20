@@ -37,6 +37,19 @@ export interface TrialBalanceLine {
    * credit-normal accounts = credits - debits.
    */
   balanceCents: number;
+  /** The account's declared normal balance side. */
+  normalBalance: "debit" | "credit";
+  /**
+   * True when the normal balance is opposite to the account type's natural side
+   * (e.g. `1510 Accumulated Depreciation`: an asset with a credit normal balance).
+   * A contra account's positive `balanceCents` reduces its type's total.
+   */
+  isContra: boolean;
+}
+
+/** Debit for assets and expenses; credit for liabilities, equity, and revenue. */
+export function naturalNormalBalance(type: AccountType): "debit" | "credit" {
+  return type === "asset" || type === "expense" ? "debit" : "credit";
 }
 
 export interface TrialBalance {
@@ -149,6 +162,8 @@ export async function getTrialBalance(db: KernelExecutor): Promise<TrialBalance>
         debitCents: totals.debitCents,
         creditCents: totals.creditCents,
         balanceCents,
+        normalBalance: acct.normalBalance === "credit" ? "credit" : "debit",
+        isContra: acct.normalBalance !== naturalNormalBalance(acct.type as AccountType),
       });
     }
   }

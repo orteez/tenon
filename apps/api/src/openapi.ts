@@ -603,6 +603,8 @@ function buildCoreSchemas(): Record<string, OpenApiSchemaObject> {
         "debitCents",
         "creditCents",
         "balanceCents",
+        "normalBalance",
+        "isContra",
       ],
       properties: {
         accountCode: { type: "string" },
@@ -617,6 +619,12 @@ function buildCoreSchemas(): Record<string, OpenApiSchemaObject> {
           type: "integer",
           description:
             "Normal-balance signed balance: debit-normal = debits - credits; credit-normal = credits - debits.",
+        },
+        normalBalance: { type: "string", enum: ["debit", "credit"] },
+        isContra: {
+          type: "boolean",
+          description:
+            "True when normalBalance is opposite to the account type's natural side (e.g. accumulated depreciation); a positive balance reduces the type's total.",
         },
       },
     },

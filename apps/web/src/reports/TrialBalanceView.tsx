@@ -13,6 +13,9 @@ export interface TrialBalanceLineDto {
   creditCents: number;
   /** Signed relative to the account's normal balance (positive = normal side). */
   balanceCents: number;
+  normalBalance: "debit" | "credit";
+  /** Normal balance opposite to the type's natural side (e.g. accumulated depreciation). */
+  isContra: boolean;
 }
 
 export interface TrialBalanceDto {
@@ -509,6 +512,14 @@ export function TrialBalanceView({
                               {isSelected ? " — hide ledger" : " — view ledger"}
                             </span>
                           </button>
+                          {line.isContra && (
+                            <span
+                              title={`Contra-${line.accountType}: reduces total ${ACCOUNT_TYPE_LABELS[line.accountType].toLowerCase()}`}
+                              className="ml-1.5 inline-block rounded border border-stone-300 bg-stone-50 px-1 py-px align-middle font-mono text-[9px] font-semibold tracking-wider text-stone-500 uppercase"
+                            >
+                              Contra
+                            </span>
+                          )}
                         </th>
                         <td className="px-3 py-2 text-right font-mono text-stone-700 tabular-nums">
                           {formatSideCents(line.debitCents)}
@@ -517,11 +528,26 @@ export function TrialBalanceView({
                           {formatSideCents(line.creditCents)}
                         </td>
                         <td
-                          className={`px-5 py-2 text-right font-mono font-semibold tabular-nums ${
-                            isIdle ? "text-stone-400" : balanceToneClass(line.balanceCents)
+                          className={`relative px-5 py-2 text-right font-mono font-semibold tabular-nums ${
+                            isIdle
+                              ? "text-stone-400"
+                              : line.isContra
+                                ? "text-stone-600"
+                                : balanceToneClass(line.balanceCents)
                           }`}
                         >
-                          {formatMoneyCents(line.balanceCents)}
+                          {line.isContra ? (
+                            <>
+                              <span aria-hidden="true">
+                                ({formatMoneyCents(line.balanceCents)})
+                              </span>
+                              <span className="sr-only">
+                                {`${formatMoneyCents(line.balanceCents)}, reduces total ${ACCOUNT_TYPE_LABELS[line.accountType].toLowerCase()}`}
+                              </span>
+                            </>
+                          ) : (
+                            formatMoneyCents(line.balanceCents)
+                          )}
                         </td>
                       </tr>
                     );

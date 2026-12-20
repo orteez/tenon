@@ -1226,6 +1226,8 @@ describe("@tenon/kernel trial balance, account ledger, and long-term debt cash f
         debitCents: 125_700,
         creditCents: 5_300,
         balanceCents: 120_400,
+        normalBalance: "debit",
+        isContra: false,
       });
       expect(byCode.get("1200")).toMatchObject({ accountType: "asset", balanceCents: 10_000 });
       // Credit-normal accounts report positive balances for credit surpluses
@@ -1234,6 +1236,8 @@ describe("@tenon/kernel trial balance, account ledger, and long-term debt cash f
         debitCents: 0,
         creditCents: 100_000,
         balanceCents: 100_000,
+        normalBalance: "credit",
+        isContra: false,
       });
       expect(byCode.get("4000")).toMatchObject({ accountType: "revenue", balanceCents: 30_700 });
       // Reversal nets the erroneous expense; only the same-day 300 remains
@@ -1345,6 +1349,8 @@ describe("@tenon/kernel trial balance, account ledger, and long-term debt cash f
           debitCents: 0,
           creditCents: 2_500,
           balanceCents: -2_500,
+          normalBalance: "debit",
+          isContra: false,
         },
         {
           accountCode: "6100",
@@ -1353,6 +1359,8 @@ describe("@tenon/kernel trial balance, account ledger, and long-term debt cash f
           debitCents: 2_500,
           creditCents: 0,
           balanceCents: 2_500,
+          normalBalance: "debit",
+          isContra: false,
         },
       ]);
 

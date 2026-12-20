@@ -126,6 +126,17 @@ describe("@tenon/module-fixed-assets invariants", () => {
       expect(byCode.get("1510")?.netBalanceCents).toBe(30_000);
       expect(byCode.get("6300")?.netBalanceCents).toBe(30_000);
 
+      // Contra-asset flagging on trial balance lines
+      const lineByCode = new Map(tb.lines.map((l) => [l.accountCode, l]));
+      expect(lineByCode.get("1510")).toMatchObject({
+        accountType: "asset",
+        normalBalance: "credit",
+        isContra: true,
+        balanceCents: 30_000,
+      });
+      expect(lineByCode.get("1500")).toMatchObject({ normalBalance: "debit", isContra: false });
+      expect(lineByCode.get("6300")?.isContra).toBe(false);
+
       // Financial Statements: contra-asset 1510 reduces net assets cleanly & equation holds
       const statements = await getFinancialStatements(env.db);
       expect(statements.balanceSheet.equationHolds).toBe(true);
