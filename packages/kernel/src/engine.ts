@@ -5,6 +5,7 @@ import {
   type ModuleManifest,
   type RecordData,
   type RecordLines,
+  type StraightLineAmountSource,
   type TransitionDefinition,
   buildRecordDataSchema,
   buildRecordLinesSchema,
@@ -14,7 +15,7 @@ import {
   getTransitionDefinition,
   interpolateTemplate,
 } from "@tenon/manifest-sdk";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { KernelDatabase, KernelExecutor } from "./db.js";
 import {
   ConcurrencyError,
@@ -30,6 +31,8 @@ import {
   type ModuleRecordRow,
   type OutboxEventRow,
   auditLogs,
+  journalEntries,
+  journalLines,
   moduleRecords,
   outboxEvents,
 } from "./schema.js";
@@ -61,6 +64,228 @@ export interface TransitionResult {
   auditLog: AuditLogRow;
   journalEntries: PostedJournalEntry[];
   outboxEvent: OutboxEventRow;
+  /** Present when the transition posted a `straight_line` installment. */
+  schedule?: StraightLineResolution;
+}
+
+/**
+ * Raised when a `straight_line` installment is requested but nothing remains to post.
+ * It is a GuardViolationError (HTTP 422) with code `SCHEDULE_COMPLETE`.
+ */
+export class ScheduleCompleteError extends GuardViolationError {
+  constructor(message: string, details?: Record<string, unknown>) {
+    super(message, details);
+    (this as { code: string }).code = "SCHEDULE_COMPLETE";
+  }
+}
+
+/** Resolved progress of a straight-line schedule for one record + transition. */
+export interface StraightLineResolution {
+  /** Total installments (n). */
+  installments: number;
+  totalCents: number;
+  /** Net amount already posted by non-reversed installments. */
+  postedCents: number;
+  /** Count of non-reversed installments already posted. */
+  postedCount: number;
+  /** total - posted, before this installment. */
+  remainingCents: number;
+  /** Amount the next installment posts. */
+  installmentCents: number;
+  /** True when this installment brings remaining to exactly 0. */
+  completes: boolean;
+}
+
+function parseScheduleDate(value: unknown, fieldName: string): Date {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new GuardViolationError(
+      `Ledger straight_line date field "${fieldName}" must be set (got ${String(value)})`,
+      { field: fieldName },
+    );
+  }
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new GuardViolationError(
+      `Ledger straight_line date field "${fieldName}" is not a valid date ("${value}")`,
+      { field: fieldName },
+    );
+  }
+  return parsed;
+}
+
+/** Calendar months spanned by [start, end], inclusive, minimum 1 (UTC). */
+export function countMonthsInclusive(start: Date, end: Date): number {
+  const months =
+    (end.getUTCFullYear() - start.getUTCFullYear()) * 12 +
+    (end.getUTCMonth() - start.getUTCMonth()) +
+    1;
+  return Math.max(1, months);
+}
+
+/** Returns the schedule start date of a straight_line source, if it declares `startField`. */
+export function resolveStraightLineStartDate(
+  source: StraightLineAmountSource,
+  data: RecordData,
+): Date | null {
+  if (!source.startField) return null;
+  return parseScheduleDate(data[source.startField], source.startField);
+}
+
+function resolveStraightLineTerms(
+  source: StraightLineAmountSource,
+  data: RecordData,
+): { totalCents: number; installments: number } {
+  const total = data[source.totalField];
+  if (typeof total !== "number" || !Number.isSafeInteger(total) || total <= 0) {
+    throw new GuardViolationError(
+      `Ledger straight_line totalField "${source.totalField}" must be a positive safe integer (got ${String(total)})`,
+      { field: source.totalField },
+    );
+  }
+  let installments: number;
+  if (source.installmentsField) {
+    const raw = data[source.installmentsField];
+    if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < 1) {
+      throw new GuardViolationError(
+        `Ledger straight_line installmentsField "${source.installmentsField}" must be an integer >= 1 (got ${String(raw)})`,
+        { field: source.installmentsField },
+      );
+    }
+    installments = raw;
+  } else if (source.startField && source.endField) {
+    const start = parseScheduleDate(data[source.startField], source.startField);
+    const end = parseScheduleDate(data[source.endField], source.endField);
+    installments = countMonthsInclusive(start, end);
+  } else {
+    throw new GuardViolationError(
+      "Ledger straight_line must set installmentsField OR startField+endField",
+    );
+  }
+  return { totalCents: total, installments };
+}
+
+/** Pure installment math: floor(total/n) per installment; the last one absorbs the remainder. */
+export function computeStraightLineInstallment(input: {
+  totalCents: number;
+  installments: number;
+  postedCents: number;
+  postedCount: number;
+}): StraightLineResolution {
+  const remainingCents = input.totalCents - input.postedCents;
+  const base = Math.floor(input.totalCents / input.installments);
+  const isLast = input.postedCount >= input.installments - 1 || remainingCents <= base || base <= 0;
+  const installmentCents = remainingCents <= 0 ? 0 : isLast ? remainingCents : base;
+  return {
+    installments: input.installments,
+    totalCents: input.totalCents,
+    postedCents: input.postedCents,
+    postedCount: input.postedCount,
+    remainingCents,
+    installmentCents,
+    completes: remainingCents > 0 && remainingCents - installmentCents === 0,
+  };
+}
+
+/**
+ * Sums non-reversed postings of one (accountCode, side) made by this record for this transition.
+ * Reversing entries are owned by `kernel:ledger`, so they never match the module filter; the
+ * originals they reverse are excluded explicitly.
+ */
+async function loadPostedInstallments(
+  db: KernelExecutor,
+  ref: { moduleId: string; recordId: string; transitionId: string },
+  accountCode: string,
+  side: "debit" | "credit",
+): Promise<{ postedCents: number; postedCount: number }> {
+  const rows = await db
+    .select({
+      entryId: journalEntries.id,
+      amountCents: journalLines.amountCents,
+    })
+    .from(journalLines)
+    .innerJoin(journalEntries, eq(journalLines.journalEntryId, journalEntries.id))
+    .where(
+      and(
+        eq(journalEntries.moduleId, ref.moduleId),
+        eq(journalEntries.recordId, ref.recordId),
+        eq(journalEntries.transitionId, ref.transitionId),
+        isNull(journalEntries.reversedEntryId),
+        eq(journalLines.accountCode, accountCode),
+        eq(journalLines.side, side),
+      ),
+    );
+  if (rows.length === 0) return { postedCents: 0, postedCount: 0 };
+
+  const entryIds = [...new Set(rows.map((r) => r.entryId))];
+  const reversals = await db
+    .select({ reversedEntryId: journalEntries.reversedEntryId })
+    .from(journalEntries)
+    .where(inArray(journalEntries.reversedEntryId, entryIds));
+  const reversed = new Set(reversals.map((r) => r.reversedEntryId));
+
+  let postedCents = 0;
+  const counted = new Set<string>();
+  for (const row of rows) {
+    if (reversed.has(row.entryId)) continue;
+    postedCents += row.amountCents;
+    counted.add(row.entryId);
+  }
+  return { postedCents, postedCount: counted.size };
+}
+
+/**
+ * Resolves the next straight-line installment for every `straight_line` line of a hook.
+ * All such lines must resolve to the same amount (so the entry stays balanced).
+ * Returns null when the hook has no `straight_line` lines.
+ * Throws ScheduleCompleteError when nothing remains to post.
+ */
+export async function resolveStraightLineForHook(
+  db: KernelExecutor,
+  ref: { moduleId: string; recordId: string; transitionId: string },
+  hook: LedgerPostingHook,
+  data: RecordData,
+): Promise<StraightLineResolution | null> {
+  let resolved: StraightLineResolution | null = null;
+  for (const entry of hook.entries) {
+    if (entry.amount.kind !== "straight_line") continue;
+    const terms = resolveStraightLineTerms(entry.amount, data);
+    const posted = await loadPostedInstallments(db, ref, entry.accountCode, entry.side);
+    const next = computeStraightLineInstallment({ ...terms, ...posted });
+    if (next.remainingCents <= 0) {
+      throw new ScheduleCompleteError(
+        `Straight-line schedule for "${ref.transitionId}" on record "${ref.recordId}" is complete (${next.postedCents} of ${next.totalCents} posted)`,
+        { ...ref, hookId: hook.id, ...next },
+      );
+    }
+    if (resolved && resolved.installmentCents !== next.installmentCents) {
+      throw new GuardViolationError(
+        `Ledger hook "${hook.id}" straight_line lines resolve to different amounts (${resolved.installmentCents} vs ${next.installmentCents})`,
+        { ...ref, hookId: hook.id },
+      );
+    }
+    resolved = resolved ?? next;
+  }
+  return resolved;
+}
+
+/**
+ * Resolves the straight-line installment for a transition (first hook that uses straight_line).
+ * Returns null when the transition posts no straight_line amounts.
+ */
+export async function resolveTransitionSchedule(
+  db: KernelExecutor,
+  manifest: ModuleManifest,
+  transition: TransitionDefinition,
+  record: Pick<ModuleRecordRow, "id" | "data" | "lines">,
+): Promise<StraightLineResolution | null> {
+  const { data } = computeDerivedFields(manifest, record.data, record.lines);
+  const ref = { moduleId: manifest.id, recordId: record.id, transitionId: transition.id };
+  let first: StraightLineResolution | null = null;
+  for (const hook of transition.ledgerHooks) {
+    const resolved = await resolveStraightLineForHook(db, ref, hook, data);
+    first = first ?? resolved;
+  }
+  return first;
 }
 
 function computeFieldDiff(
@@ -81,8 +306,15 @@ function resolveLedgerAmountCents(
   source: LedgerAmountSource,
   data: RecordData,
   lines: RecordLines,
+  straightLine: StraightLineResolution | null,
 ): number {
   switch (source.kind) {
+    case "straight_line": {
+      if (!straightLine) {
+        throw new GuardViolationError("Ledger straight_line amount could not be resolved");
+      }
+      return straightLine.installmentCents;
+    }
     case "constant":
       return source.cents;
     case "field": {
@@ -191,11 +423,12 @@ function buildJournalLinesFromHook(
   data: RecordData,
   lines: RecordLines,
   recordId: string,
+  straightLine: StraightLineResolution | null = null,
 ): JournalLineInput[] {
   return hook.entries.map((entry) => ({
     accountCode: entry.accountCode,
     side: entry.side,
-    amountCents: resolveLedgerAmountCents(entry.amount, data, lines),
+    amountCents: resolveLedgerAmountCents(entry.amount, data, lines, straightLine),
     memo: entry.memoTemplate
       ? interpolateTemplate(entry.memoTemplate, data, { recordId })
       : undefined,
@@ -487,6 +720,12 @@ export async function executeTransition(
 
     const now = new Date();
     const postedEntries: PostedJournalEntry[] = [];
+    const scheduleRef = {
+      moduleId: manifest.id,
+      recordId: current.id,
+      transitionId: transition.id,
+    };
+    let schedule: StraightLineResolution | undefined;
 
     for (const [hookIdx, hook] of transition.ledgerHooks.entries()) {
       let postingDate = params.postingDate ?? now;
@@ -500,7 +739,15 @@ export async function executeTransition(
         }
       }
 
-      const journalLineInputs = buildJournalLinesFromHook(hook, data, lines, current.id);
+      const straightLine = await resolveStraightLineForHook(tx, scheduleRef, hook, data);
+      if (straightLine && !schedule) schedule = straightLine;
+      const journalLineInputs = buildJournalLinesFromHook(
+        hook,
+        data,
+        lines,
+        current.id,
+        straightLine,
+      );
       const description = interpolateTemplate(hook.descriptionTemplate, data, {
         recordId: current.id,
         transitionId: transition.id,
@@ -521,10 +768,15 @@ export async function executeTransition(
       postedEntries.push(posted);
     }
 
+    const toState =
+      schedule?.completes && transition.schedule?.completesTo
+        ? transition.schedule.completesTo
+        : transition.to;
+
     const updatedRows = await tx
       .update(moduleRecords)
       .set({
-        state: transition.to,
+        state: toState,
         data,
         lines,
         version: current.version + 1,
@@ -549,11 +801,11 @@ export async function executeTransition(
         action: "transition",
         transitionId: transition.id,
         fromState: current.state,
-        toState: transition.to,
+        toState,
         actorId: params.actor.id,
         actorRoles: params.actor.roles,
         reason: params.reason?.trim() || null,
-        diff: { state: { before: current.state, after: transition.to } },
+        diff: { state: { before: current.state, after: toState } },
         journalEntryId: primaryJournalEntryId,
         createdAt: now,
       })
@@ -578,7 +830,7 @@ export async function executeTransition(
           recordId: current.id,
           transitionId: transition.id,
           fromState: current.state,
-          toState: transition.to,
+          toState,
           actorId: params.actor.id,
           journalEntryIds: postedEntries.map((p) => p.entry.id),
         },
@@ -601,6 +853,7 @@ export async function executeTransition(
       auditLog,
       journalEntries: postedEntries,
       outboxEvent,
+      ...(schedule ? { schedule } : {}),
     };
   });
 }

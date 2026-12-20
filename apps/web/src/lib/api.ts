@@ -1,5 +1,13 @@
 import type { ModuleManifest, RecordData, RecordLines } from "@tenon/manifest-sdk";
+import type { ScheduleRunResultDto } from "../reports/SchedulesPanel.js";
 import type { AccountLedgerDto, TrialBalanceDto } from "../reports/TrialBalanceView.js";
+
+export type {
+  ScheduleRunItemDto,
+  ScheduleRunResultDto,
+  ScheduleSkipDto,
+  ScheduleSkipReason,
+} from "../reports/SchedulesPanel.js";
 
 export interface ActorIdentity {
   id: string;
@@ -192,8 +200,16 @@ export async function triggerTransition(
   );
 }
 
-export async function fetchTrialBalance(actor: ActorIdentity): Promise<TrialBalanceDto> {
-  return apiFetch<TrialBalanceDto>("/api/ledger/trial-balance", actor);
+function periodQuery(periodId: string | null | undefined): string {
+  return periodId ? `?periodId=${encodeURIComponent(periodId)}` : "";
+}
+
+/** Trial balance; with `periodId`, as of that fiscal period's end. */
+export async function fetchTrialBalance(
+  actor: ActorIdentity,
+  periodId?: string | null,
+): Promise<TrialBalanceDto> {
+  return apiFetch<TrialBalanceDto>(`/api/ledger/trial-balance${periodQuery(periodId)}`, actor);
 }
 
 export async function fetchAccountLedger(
@@ -224,8 +240,28 @@ export async function updatePeriodStatus(
   });
 }
 
-export async function fetchFinancialStatements<T>(actor: ActorIdentity): Promise<T> {
-  return apiFetch<T>("/api/ledger/statements", actor);
+/** Financial statements; all-time without `periodId`, else scoped to that fiscal period. */
+export async function fetchFinancialStatements<T>(
+  actor: ActorIdentity,
+  periodId?: string | null,
+): Promise<T> {
+  return apiFetch<T>(`/api/ledger/statements${periodQuery(periodId)}`, actor);
+}
+
+/** Statements for up to 12 fiscal periods, returned in the order requested. */
+export async function fetchComparativeStatements<T>(
+  periodIds: readonly string[],
+  actor: ActorIdentity,
+): Promise<T[]> {
+  const ids = periodIds.map((id) => encodeURIComponent(id)).join(",");
+  const res = await apiFetch<{ periods: T[] }>(
+    `/api/ledger/statements/compare?periodIds=${ids}`,
+    actor,
+  );
+  if (!Array.isArray(res.periods)) {
+    throw new ApiError("INVALID_RESPONSE", "Expected { periods: [...] } from kernel", 200);
+  }
+  return res.periods;
 }
 
 export async function fetchOutboxEvents<T>(actor: ActorIdentity): Promise<T[]> {
@@ -261,5 +297,20 @@ export async function closePeriodApi(
   return apiFetch(`/api/periods/${encodeURIComponent(periodId)}/close`, actor, {
     method: "POST",
     body: JSON.stringify({ reason }),
+  });
+}
+
+/**
+ * Runs every monthly scheduled transition (straight-line installments) for one fiscal period
+ * as `actor`. With `dryRun`, reports what would post without writing anything.
+ */
+export async function runSchedules(
+  periodId: string,
+  dryRun: boolean,
+  actor: ActorIdentity,
+): Promise<ScheduleRunResultDto> {
+  return apiFetch<ScheduleRunResultDto>("/api/schedules/run", actor, {
+    method: "POST",
+    body: JSON.stringify({ periodId, dryRun }),
   });
 }

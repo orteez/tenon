@@ -5,7 +5,7 @@ export const fixedAssetsManifest: ModuleManifest = defineModule({
   name: "Fixed Assets",
   version: "1.0.0",
   description:
-    "Fixed asset capitalization, depreciation expense & accumulated depreciation contra-asset tracking, and asset disposal backed by double-entry GL.",
+    "Fixed asset capitalization, monthly straight-line depreciation expense & accumulated depreciation contra-asset tracking, and asset disposal backed by double-entry GL.",
   entityName: "FixedAsset",
   tableName: "fixed_assets",
 
@@ -68,14 +68,6 @@ export const fixedAssetsManifest: ModuleManifest = defineModule({
         relation: "items",
         field: "lineCostCents",
       },
-    },
-    {
-      name: "periodDepreciationCents",
-      label: "Period Depreciation",
-      type: "money",
-      required: true,
-      defaultValue: 30000,
-      surfaceHint: "currency",
     },
     {
       name: "notes",
@@ -189,21 +181,14 @@ export const fixedAssetsManifest: ModuleManifest = defineModule({
       initial: true,
       terminal: false,
       tone: "neutral",
-      editableFields: [
-        "assetName",
-        "assetCategory",
-        "inServiceDate",
-        "usefulLifeMonths",
-        "periodDepreciationCents",
-        "notes",
-      ],
+      editableFields: ["assetName", "assetCategory", "inServiceDate", "usefulLifeMonths", "notes"],
       editableRelations: ["items"],
     },
     {
       id: "active",
       label: "Active",
       description:
-        "Asset capitalized into Property, Plant & Equipment and placed in service for depreciation.",
+        "Asset capitalized into Property, Plant & Equipment and depreciating monthly on a straight-line schedule.",
       initial: false,
       terminal: false,
       tone: "info",
@@ -214,7 +199,7 @@ export const fixedAssetsManifest: ModuleManifest = defineModule({
       id: "depreciated",
       label: "Depreciated",
       description:
-        "Periodic depreciation expense posted against Accumulated Depreciation contra-asset.",
+        "Fully depreciated: the full capitalized cost has been posted to Accumulated Depreciation over the useful life.",
       initial: false,
       terminal: false,
       tone: "success",
@@ -288,36 +273,64 @@ export const fixedAssetsManifest: ModuleManifest = defineModule({
       ],
     },
     {
-      id: "record_depreciation",
-      label: "Record Depreciation",
+      // Monthly straight-line depreciation over useful life, zero salvage value:
+      // each run posts floor(capitalizedCostCents / usefulLifeMonths) and the final
+      // installment absorbs the rounding remainder, so the schedule posts exactly the
+      // capitalized cost. The last installment moves the asset to `depreciated`.
+      //
+      // Limitation: the schedule does not gate on `inServiceDate`. The kernel's
+      // `not_started` start gate only exists for the startField/endField variant of
+      // straight_line; with installmentsField the first runner pass after capitalization
+      // posts the first installment regardless of the in-service date.
+      id: "depreciate_period",
+      label: "Depreciate Period",
       description:
-        "Post period depreciation expense and credit Accumulated Depreciation contra-asset.",
+        "Post one month of straight-line depreciation expense against the Accumulated Depreciation contra-asset.",
       from: ["active"],
-      to: "depreciated",
+      to: "active",
       allowedRoles: ["accountant", "finance_manager"],
       tone: "success",
+      schedule: { cadence: "monthly", completesTo: "depreciated" },
       guards: [
         {
+          type: "field_present",
+          field: "usefulLifeMonths",
+          message: "Useful life (months) is required to compute straight-line depreciation.",
+        },
+        {
           type: "field_positive",
-          field: "periodDepreciationCents",
-          message: "Period depreciation must be greater than $0.00.",
+          field: "usefulLifeMonths",
+          message: "Useful life must be at least 1 month.",
+        },
+        {
+          type: "field_positive",
+          field: "capitalizedCostCents",
+          message: "Capitalized cost must be greater than $0.00.",
         },
       ],
       ledgerHooks: [
         {
           id: "post_depreciation",
-          descriptionTemplate: "Period Depreciation for {{assetTag}} ({{assetName}})",
+          descriptionTemplate: "Monthly Depreciation for {{assetTag}} ({{assetName}})",
           entries: [
             {
               accountCode: "6300",
               side: "debit",
-              amount: { kind: "field", field: "periodDepreciationCents" },
+              amount: {
+                kind: "straight_line",
+                totalField: "capitalizedCostCents",
+                installmentsField: "usefulLifeMonths",
+              },
               memoTemplate: "Depreciation expense recognized for {{assetTag}}",
             },
             {
               accountCode: "1510",
               side: "credit",
-              amount: { kind: "field", field: "periodDepreciationCents" },
+              amount: {
+                kind: "straight_line",
+                totalField: "capitalizedCostCents",
+                installmentsField: "usefulLifeMonths",
+              },
               memoTemplate: "Accumulated depreciation contra-asset for {{assetTag}}",
             },
           ],
@@ -402,10 +415,10 @@ export const fixedAssetsManifest: ModuleManifest = defineModule({
             format: "money",
           },
           {
-            id: "posted_depreciation",
-            label: "Posted Depreciation",
+            id: "fully_depreciated_cost",
+            label: "Fully Depreciated PP&E",
             aggregation: "sum",
-            field: "periodDepreciationCents",
+            field: "capitalizedCostCents",
             filterStates: ["depreciated"],
             format: "money",
           },
@@ -423,12 +436,7 @@ export const fixedAssetsManifest: ModuleManifest = defineModule({
           {
             id: "valuation_schedule",
             title: "Valuation & Depreciation",
-            fields: [
-              "usefulLifeMonths",
-              "currency",
-              "capitalizedCostCents",
-              "periodDepreciationCents",
-            ],
+            fields: ["usefulLifeMonths", "currency", "capitalizedCostCents"],
           },
           {
             id: "memo",

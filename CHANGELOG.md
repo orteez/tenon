@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-19
+
+### Added
+
+- **Period-Scoped & Comparative Statements (`@tenon/kernel`, ADR-0015):** `StatementPeriodOptions` / `StatementPeriod`, `getComparativeFinancialStatements()`, `?periodId=` / `?from=&to=` on `/api/ledger/statements`, `/api/ledger/cash-flow`, `/api/ledger/trial-balance`, new `GET /api/ledger/statements/compare?periodIds=`, and `CashFlowStatement.beginningCashCents`.
+- **Straight-Line Schedules (`@tenon/manifest-sdk`, `@tenon/kernel`, ADR-0016):** `straight_line` ledger amounts, transition `schedule: { cadence: "monthly", completesTo? }`, `ScheduleCompleteError` (`SCHEDULE_COMPLETE`), `runScheduledTransitions()` and `POST /api/schedules/run` (dry run, idempotent per period, RBAC/lock-aware skips, never posts before a record's first ledger activity).
+- **Harness invariant #11:** completed schedules posted exactly their total.
+- **Web:** `PeriodSelector` with comparison and Δ columns on Financial Statements, period-scoped Trial Balance, cash roll-forward strip, and a "Run schedules" panel with dry-run preview and inline confirmation. Dev shell now runs on non-overlapping monthly fiscal periods.
+- **Architecture Decision Records:** ADRs `0015` and `0016`.
+
+### Changed
+
+- **Breaking (modules):** `prepaid-expenses` `amortize` → scheduled `amortize_period`; `deferred-revenue` `recognize_revenue` → scheduled `recognize_period`; `fixed-assets` `record_depreciation` → scheduled `depreciate_period` over `usefulLifeMonths` (field `periodDepreciationCents` removed). Seeds keep identical final balances.
+- Header period lock/close controls act on the period containing today.
+
+### Fixed
+
+- `closeFiscalPeriod()` closes only activity posted on or before the period end; later-dated P&L is no longer swept into Retained Earnings.
+
+## [0.6.1] - 2026-12-19
+
 ### Added
 
 - `TrialBalanceLine.normalBalance` and `TrialBalanceLine.isContra` (`@tenon/kernel`, OpenAPI), plus `naturalNormalBalance(type)`. Contra accounts such as `1510 Accumulated Depreciation` are flagged when their normal balance is opposite to their type's natural side.

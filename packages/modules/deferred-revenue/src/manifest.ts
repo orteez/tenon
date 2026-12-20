@@ -5,7 +5,7 @@ export const deferredRevenueManifest: ModuleManifest = defineModule({
   name: "Deferred Revenue",
   version: "1.0.0",
   description:
-    "Prepaid customer contract liability lifecycle covering upfront cash collection into Deferred Revenue (2300) and revenue recognition into Revenue (4000).",
+    "Prepaid customer contract liability lifecycle covering upfront cash collection into Deferred Revenue (2300) and monthly straight-line (ASC 606 ratable) revenue recognition into Revenue (4000) over the service period.",
   entityName: "DeferredRevenue",
   tableName: "deferred_revenue",
 
@@ -192,7 +192,7 @@ export const deferredRevenueManifest: ModuleManifest = defineModule({
       id: "collected",
       label: "Collected",
       description:
-        "Upfront payment settled in Operating Cash and recorded as Deferred Revenue liability.",
+        "Upfront payment settled in Operating Cash and recorded as Deferred Revenue liability; monthly installments are recognized ratably until the schedule completes. Contract amount and service period are locked.",
       initial: false,
       terminal: false,
       tone: "info",
@@ -203,7 +203,7 @@ export const deferredRevenueManifest: ModuleManifest = defineModule({
       id: "recognized",
       label: "Recognized",
       description:
-        "Performance obligations satisfied; Deferred Revenue reclassified to Product & Service Revenue.",
+        "Service period fully delivered; every monthly installment of Deferred Revenue reclassified to Product & Service Revenue.",
       initial: false,
       terminal: true,
       tone: "success",
@@ -269,38 +269,60 @@ export const deferredRevenueManifest: ModuleManifest = defineModule({
       ],
     },
     {
-      id: "recognize_revenue",
-      label: "Recognize Revenue",
+      id: "recognize_period",
+      label: "Recognize Monthly Revenue",
       description:
-        "Release Deferred Revenue liability into Product & Service Revenue upon service delivery.",
+        "Release one straight-line monthly installment of Deferred Revenue into Product & Service Revenue (ASC 606 ratable recognition over the service period). The final installment absorbs rounding and completes the contract to Recognized.",
       from: ["collected"],
-      to: "recognized",
+      to: "collected",
       allowedRoles: ["revenue_accountant", "finance_manager"],
       tone: "success",
+      schedule: { cadence: "monthly", completesTo: "recognized" },
       guards: [
         {
           type: "field_positive",
           field: "amountCents",
           message: "Contract amount must be greater than $0.00.",
         },
+        {
+          type: "field_present",
+          field: "servicePeriodStart",
+          message: "Service start date is required to schedule ratable revenue recognition.",
+        },
+        {
+          type: "field_present",
+          field: "servicePeriodEnd",
+          message: "Service end date is required to schedule ratable revenue recognition.",
+        },
       ],
       ledgerHooks: [
         {
           id: "post_deferred_recognition",
-          descriptionTemplate: "Deferred Revenue Recognized for {{contractRef}} ({{customerName}})",
+          descriptionTemplate:
+            "Monthly Deferred Revenue Recognized for {{contractRef}} ({{customerName}})",
           entries: [
             {
               accountCode: "2300",
               side: "debit",
-              amount: { kind: "field", field: "amountCents" },
-              memoTemplate: "Release Deferred Revenue liability for {{contractRef}}",
+              amount: {
+                kind: "straight_line",
+                totalField: "amountCents",
+                startField: "servicePeriodStart",
+                endField: "servicePeriodEnd",
+              },
+              memoTemplate: "Release monthly Deferred Revenue installment for {{contractRef}}",
             },
             {
               accountCode: "4000",
               side: "credit",
-              amount: { kind: "field", field: "amountCents" },
+              amount: {
+                kind: "straight_line",
+                totalField: "amountCents",
+                startField: "servicePeriodStart",
+                endField: "servicePeriodEnd",
+              },
               memoTemplate:
-                "Product & Service Revenue recognized for {{contractRef}} ({{customerName}})",
+                "Ratable Product & Service Revenue recognized for {{contractRef}} ({{customerName}})",
             },
           ],
         },
@@ -357,7 +379,7 @@ export const deferredRevenueManifest: ModuleManifest = defineModule({
           },
           {
             id: "deferred_balance",
-            label: "Deferred Balance",
+            label: "In Recognition (Contract Value)",
             aggregation: "sum",
             field: "amountCents",
             filterStates: ["collected"],

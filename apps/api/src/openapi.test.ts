@@ -100,6 +100,7 @@ describe("generateOpenApiSpec", () => {
       { path: "/api/ledger/trial-balance", method: "get" },
       { path: "/api/ledger/accounts/{accountCode}/entries", method: "get" },
       { path: "/api/ledger/statements", method: "get" },
+      { path: "/api/ledger/statements/compare", method: "get" },
       { path: "/api/ledger/cash-flow", method: "get" },
       { path: "/api/ledger/entries", method: "get" },
       { path: "/api/ledger/entries/{entryId}/reverse", method: "post" },
@@ -108,6 +109,7 @@ describe("generateOpenApiSpec", () => {
       { path: "/api/periods", method: "get" },
       { path: "/api/periods/{periodId}", method: "patch" },
       { path: "/api/periods/{periodId}/close", method: "post" },
+      { path: "/api/schedules/run", method: "post" },
     ];
 
     for (const route of expectedRoutes) {
@@ -120,18 +122,73 @@ describe("generateOpenApiSpec", () => {
     }
 
     const cashFlowOp = spec.paths["/api/ledger/cash-flow"]?.get;
+    const periodParamRefs = [
+      { $ref: "#/components/parameters/StatementPeriodIdQuery" },
+      { $ref: "#/components/parameters/StatementFromQuery" },
+      { $ref: "#/components/parameters/StatementToQuery" },
+    ];
     expect(cashFlowOp?.parameters).toEqual([
       expect.objectContaining({
         name: "account",
         in: "query",
         required: false,
       }),
+      ...periodParamRefs,
     ]);
+    expect(spec.paths["/api/ledger/statements"]?.get?.parameters).toEqual(periodParamRefs);
+    expect(spec.paths["/api/ledger/trial-balance"]?.get?.parameters).toEqual(periodParamRefs);
+    expect(spec.components.parameters.StatementPeriodIdQuery).toMatchObject({
+      name: "periodId",
+      in: "query",
+      required: false,
+    });
+    expect(spec.components.parameters.StatementFromQuery).toMatchObject({
+      name: "from",
+      in: "query",
+    });
+    expect(spec.components.parameters.StatementToQuery).toMatchObject({ name: "to", in: "query" });
+
+    const compareOp = spec.paths["/api/ledger/statements/compare"]?.get;
+    expect(compareOp?.operationId).toBe("getComparativeFinancialStatements");
+    expect(compareOp?.parameters).toEqual([
+      { $ref: "#/components/parameters/StatementPeriodIdsQuery" },
+    ]);
+    expect(spec.components.parameters.StatementPeriodIdsQuery).toMatchObject({
+      name: "periodIds",
+      in: "query",
+      required: true,
+    });
+    expect(compareOp?.responses["200"]?.content?.["application/json"]?.schema).toEqual({
+      $ref: "#/components/schemas/ComparativeFinancialStatements",
+    });
+    expect(compareOp?.responses["400"]).toBeDefined();
+    expect(compareOp?.responses["404"]).toBeDefined();
+    expect(spec.components.schemas.ComparativeFinancialStatements?.properties?.periods).toEqual({
+      type: "array",
+      items: { $ref: "#/components/schemas/FinancialStatements" },
+    });
 
     const statementsSchema = spec.components.schemas.FinancialStatements;
     expect(statementsSchema?.properties?.cashFlowStatement).toEqual({
       $ref: "#/components/schemas/CashFlowStatement",
     });
+    expect(statementsSchema?.required).toContain("period");
+    expect(statementsSchema?.properties?.period).toEqual({
+      $ref: "#/components/schemas/StatementPeriod",
+    });
+    expect(spec.components.schemas.StatementPeriod?.required).toEqual([
+      "periodId",
+      "label",
+      "from",
+      "to",
+    ]);
+    expect(spec.components.schemas.StatementPeriod?.properties?.periodId).toEqual({
+      type: ["string", "null"],
+    });
+    expect(spec.components.schemas.CashFlowStatement?.required).toContain("beginningCashCents");
+    expect(spec.components.schemas.CashFlowStatement?.properties?.beginningCashCents).toMatchObject(
+      { type: "integer" },
+    );
 
     // Trial balance and account ledger routes + component schemas
     const tbOp = spec.paths["/api/ledger/trial-balance"]?.get;
@@ -340,5 +397,44 @@ describe("buildModuleCatalogSummary", () => {
         accountCodes: ["1000", "3000"],
       }),
     );
+  });
+
+  it("documents POST /api/schedules/run and its result schemas", () => {
+    const spec = generateOpenApiSpec([]);
+    const op = spec.paths["/api/schedules/run"]?.post;
+    expect(op?.operationId).toBe("runScheduledTransitions");
+    expect(op?.tags).toEqual(["Schedules"]);
+    expect(op?.requestBody?.content["application/json"]?.schema).toEqual({
+      $ref: "#/components/schemas/RunSchedulesRequest",
+    });
+    expect(op?.responses["200"]?.content?.["application/json"]?.schema).toEqual({
+      $ref: "#/components/schemas/ScheduledRunResult",
+    });
+    const { schemas } = spec.components;
+    expect(schemas.RunSchedulesRequest?.required).toEqual(["periodId"]);
+    expect(schemas.ScheduledRunResult?.required).toEqual([
+      "periodId",
+      "dryRun",
+      "executed",
+      "skipped",
+    ]);
+    expect(schemas.ScheduledRunItem?.required).toEqual([
+      "moduleId",
+      "recordId",
+      "transitionId",
+      "journalEntryId",
+      "amountCents",
+      "completed",
+    ]);
+    const reasonSchema = schemas.ScheduledRunSkip?.properties?.reason as { enum?: string[] };
+    expect(reasonSchema?.enum).toEqual([
+      "already_posted_for_period",
+      "schedule_complete",
+      "not_started",
+      "period_locked",
+      "forbidden",
+      "error",
+    ]);
+    expect(spec.tags.map((t) => t.name)).toContain("Schedules");
   });
 });

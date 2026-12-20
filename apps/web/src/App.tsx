@@ -31,6 +31,7 @@ import {
   createModuleRecord,
   dispatchOutboxApi,
   fetchAccountLedger,
+  fetchComparativeStatements,
   fetchFinancialStatements,
   fetchJournalEntries,
   fetchModuleRecords,
@@ -40,6 +41,7 @@ import {
   fetchRecordDetail,
   fetchTrialBalance,
   reverseJournalEntryApi,
+  runSchedules,
   triggerTransition,
   updateModuleRecord,
   updatePeriodStatus,
@@ -51,7 +53,9 @@ import {
   FinancialStatementsView,
   type OutboxEventDto,
   OutboxMonitorView,
+  SchedulesPanel,
   TrialBalanceView,
+  usePeriodSelection,
 } from "./reports/index.js";
 import { FactoryStudio } from "./studio/index.js";
 
@@ -151,10 +155,41 @@ export function App() {
     },
   });
 
+  // All-time trial balance (header + ledger metrics). Period-scoped variants live under the
+  // same "trial-balance" prefix so `invalidateAll` refreshes them too.
   const trialBalanceQuery = useQuery({
     queryKey: ["trial-balance"],
     queryFn: () => fetchTrialBalance(bootstrapActor),
   });
+
+  const periodsQuery = useQuery({
+    queryKey: ["periods"],
+    queryFn: () => fetchPeriods(bootstrapActor),
+  });
+  const periodsSettled = periodsQuery.isFetched;
+
+  const [statementsPeriodId, setStatementsPeriodId] = usePeriodSelection(
+    "tenon.statements.periodId",
+    periodsQuery.data,
+  );
+  const [comparePeriodId, setComparePeriodId] = usePeriodSelection(
+    "tenon.statements.comparePeriodId",
+    periodsQuery.data,
+  );
+  const [trialBalancePeriodId, setTrialBalancePeriodId] = usePeriodSelection(
+    "tenon.trialBalance.periodId",
+    periodsQuery.data,
+  );
+  const activeComparePeriodId =
+    statementsPeriodId !== null && comparePeriodId !== statementsPeriodId ? comparePeriodId : null;
+
+  const periodTrialBalanceQuery = useQuery({
+    queryKey: ["trial-balance", "period", trialBalancePeriodId],
+    enabled: activeView === "trial-balance" && periodsSettled && trialBalancePeriodId !== null,
+    queryFn: () => fetchTrialBalance(bootstrapActor, trialBalancePeriodId),
+  });
+  const viewTrialBalanceQuery =
+    trialBalancePeriodId !== null ? periodTrialBalanceQuery : trialBalanceQuery;
 
   const journalEntriesQuery = useQuery({
     queryKey: ["journal-entries"],
@@ -163,9 +198,24 @@ export function App() {
   });
 
   const statementsQuery = useQuery({
-    queryKey: ["financial-statements"],
-    enabled: activeView === "statements",
-    queryFn: () => fetchFinancialStatements<FinancialStatementsDto>(bootstrapActor),
+    queryKey: ["financial-statements", statementsPeriodId ?? "all"],
+    enabled: activeView === "statements" && periodsSettled,
+    queryFn: () =>
+      fetchFinancialStatements<FinancialStatementsDto>(bootstrapActor, statementsPeriodId),
+  });
+
+  const comparativeStatementsQuery = useQuery({
+    queryKey: ["financial-statements", "compare", statementsPeriodId, activeComparePeriodId],
+    enabled:
+      activeView === "statements" && statementsPeriodId !== null && activeComparePeriodId !== null,
+    retry: false,
+    queryFn: () => {
+      if (!statementsPeriodId || !activeComparePeriodId) throw new Error("Missing periods");
+      return fetchComparativeStatements<FinancialStatementsDto>(
+        [statementsPeriodId, activeComparePeriodId],
+        bootstrapActor,
+      );
+    },
   });
 
   const outboxQuery = useQuery({
@@ -174,12 +224,20 @@ export function App() {
     queryFn: () => fetchOutboxEvents<OutboxEventDto>(bootstrapActor),
   });
 
-  const periodsQuery = useQuery({
-    queryKey: ["periods"],
-    queryFn: () => fetchPeriods(bootstrapActor),
-  });
-
-  const primaryPeriod = periodsQuery.data?.[0];
+  // Header lock/close controls act on the fiscal period containing today (monthly calendar),
+  // falling back to the latest period when today is outside every period.
+  const primaryPeriod = useMemo(() => {
+    const list = periodsQuery.data ?? [];
+    const now = Date.now();
+    return (
+      list.find(
+        (p) => new Date(p.startDate).getTime() <= now && now <= new Date(p.endDate).getTime(),
+      ) ?? list[0]
+    );
+  }, [periodsQuery.data]);
+  const statementsPeriod = periodsQuery.data?.find((p) => p.id === statementsPeriodId);
+  const schedulesDefaultPeriodId =
+    statementsPeriod?.status === "open" ? statementsPeriod.id : (primaryPeriod?.id ?? null);
 
   const invalidateAll = async () => {
     await Promise.all([
@@ -594,7 +652,9 @@ export function App() {
                   ) : (
                     <Lock className="h-3.5 w-3.5 text-rose-600" />
                   )}
-                  <span>Period: {primaryPeriod.status.toUpperCase()}</span>
+                  <span>
+                    {primaryPeriod.name}: {primaryPeriod.status.toUpperCase()}
+                  </span>
                 </button>
 
                 {primaryPeriod.status !== "closed" &&
@@ -968,20 +1028,43 @@ export function App() {
               </pre>
             </div>
           )}
-          {activeView === "statements" &&
-            (statementsQuery.data ? (
-              <FinancialStatementsView statements={statementsQuery.data} />
-            ) : (
-              <div className="rounded-lg border border-stone-200 bg-white p-8 text-center text-xs text-stone-400">
-                Loading live financial statements from kernel...
-              </div>
-            ))}
+          {activeView === "statements" && (
+            <FinancialStatementsView
+              statements={statementsQuery.data}
+              isLoading={statementsQuery.isPending}
+              error={statementsQuery.error}
+              periods={periodsQuery.data}
+              periodsLoading={periodsQuery.isPending}
+              periodId={statementsPeriodId}
+              onPeriodIdChange={setStatementsPeriodId}
+              comparePeriodId={activeComparePeriodId}
+              onComparePeriodIdChange={setComparePeriodId}
+              comparison={comparativeStatementsQuery.data}
+              comparisonLoading={comparativeStatementsQuery.isFetching}
+              comparisonError={comparativeStatementsQuery.error}
+              toolbar={
+                <SchedulesPanel
+                  periods={periodsQuery.data}
+                  defaultPeriodId={schedulesDefaultPeriodId}
+                  actorKey={activeActor.id}
+                  actorLabel={`${activeActor.name} (${activeActor.roles.join(", ")})`}
+                  modules={manifests}
+                  onRun={(periodId, dryRun) => runSchedules(periodId, dryRun, activeActor)}
+                  onPosted={invalidateAll}
+                />
+              }
+            />
+          )}
           {activeView === "trial-balance" && (
             <TrialBalanceView
-              trialBalance={trialBalanceQuery.data}
-              isLoading={trialBalanceQuery.isPending}
-              error={trialBalanceQuery.error}
+              trialBalance={viewTrialBalanceQuery.data}
+              isLoading={viewTrialBalanceQuery.isPending}
+              error={viewTrialBalanceQuery.error}
               loadAccountLedger={(accountCode) => fetchAccountLedger(accountCode, bootstrapActor)}
+              periods={periodsQuery.data}
+              periodsLoading={periodsQuery.isPending}
+              periodId={trialBalancePeriodId}
+              onPeriodIdChange={setTrialBalancePeriodId}
             />
           )}
           {activeView === "outbox" && (

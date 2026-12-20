@@ -40,6 +40,9 @@ export interface FixedAssetSeedRecord {
   }>;
 }
 
+// fa_seed_001 capitalizes $18,000.00 over 60 months, so its single `depreciate_period`
+// run posts exactly $300.00 (DR 6300 / CR 1510) and the asset stays `active`.
+// Seeded GL totals: 1500 $24,400.00, 1000 -$24,400.00, 1510 $300.00 credit, 6300 $300.00.
 export const FIXED_ASSET_SEEDS: FixedAssetSeedRecord[] = [
   {
     id: "fa_seed_001",
@@ -50,7 +53,6 @@ export const FIXED_ASSET_SEEDS: FixedAssetSeedRecord[] = [
       inServiceDate: "2026-10-01",
       usefulLifeMonths: 60,
       currency: "USD",
-      periodDepreciationCents: 30_000,
       notes: "Installed in Bay 4 with precision coolant filtration and optical tool probe.",
     },
     lines: {
@@ -78,7 +80,7 @@ export const FIXED_ASSET_SEEDS: FixedAssetSeedRecord[] = [
         actorRoles: ["accountant"],
       },
       {
-        transitionId: "record_depreciation",
+        transitionId: "depreciate_period",
         actorId: "actor_accountant",
         actorRoles: ["accountant"],
       },
@@ -93,7 +95,6 @@ export const FIXED_ASSET_SEEDS: FixedAssetSeedRecord[] = [
       inServiceDate: "2026-11-15",
       usefulLifeMonths: 36,
       currency: "USD",
-      periodDepreciationCents: 17_778,
       notes: "Data center Row B rack 12 dedicated to model training and simulation workloads.",
     },
     lines: {
@@ -131,7 +132,6 @@ export const FIXED_ASSET_SEEDS: FixedAssetSeedRecord[] = [
       inServiceDate: "2027-01-05",
       usefulLifeMonths: 60,
       currency: "USD",
-      periodDepreciationCents: 7_000,
       notes: "Draft fixed asset awaiting commissioning inspection prior to capitalization.",
     },
     lines: {

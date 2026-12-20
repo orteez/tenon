@@ -578,7 +578,8 @@ export async function closeFiscalPeriod(
       });
     }
 
-    const trialBalance = await getTrialBalance(tx);
+    // Close only activity posted on or before the period end; later periods keep their P&L.
+    const trialBalance = await getTrialBalance(tx, { to: current.endDate.toISOString() });
     const closingLines: JournalLineInput[] = [];
     let totalClosingDebits = 0;
     let totalClosingCredits = 0;

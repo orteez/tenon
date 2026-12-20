@@ -339,7 +339,46 @@ function buildCoreParameters(): Record<string, OpenApiParameterObject> {
       description: "Fiscal period identifier (for example, 2026-12).",
       schema: { type: "string" },
     },
+    StatementPeriodIdQuery: {
+      name: "periodId",
+      in: "query",
+      required: false,
+      description:
+        "Fiscal period id; resolves the reporting window from the period's start/end dates. Cannot be combined with from/to. Unknown ids respond 404 RECORD_NOT_FOUND.",
+      schema: { type: "string" },
+    },
+    StatementFromQuery: {
+      name: "from",
+      in: "query",
+      required: false,
+      description:
+        "Inclusive window start as an ISO date (YYYY-MM-DD, start of day UTC) or datetime. Must be on or before `to` (400 otherwise).",
+      schema: { type: "string" },
+    },
+    StatementToQuery: {
+      name: "to",
+      in: "query",
+      required: false,
+      description:
+        "Inclusive window end as an ISO date (YYYY-MM-DD, end of day UTC) or datetime. Balances are cumulative as of this bound.",
+      schema: { type: "string" },
+    },
+    StatementPeriodIdsQuery: {
+      name: "periodIds",
+      in: "query",
+      required: true,
+      description: "Comma-separated fiscal period ids to compare, in output order (1-12).",
+      schema: { type: "string", minLength: 1 },
+    },
   };
+}
+
+function statementPeriodParamRefs(): OpenApiReferenceObject[] {
+  return [
+    paramRef("StatementPeriodIdQuery"),
+    paramRef("StatementFromQuery"),
+    paramRef("StatementToQuery"),
+  ];
 }
 
 function actorHeaderRefs(): OpenApiReferenceObject[] {
@@ -807,6 +846,7 @@ function buildCoreSchemas(): Record<string, OpenApiSchemaObject> {
         "netInvestingCents",
         "netFinancingCents",
         "netCashChangeCents",
+        "beginningCashCents",
         "endingCashCents",
         "balanceSheetCashCents",
         "reconcilesWithBalanceSheet",
@@ -820,20 +860,63 @@ function buildCoreSchemas(): Record<string, OpenApiSchemaObject> {
         netInvestingCents: { type: "integer" },
         netFinancingCents: { type: "integer" },
         netCashChangeCents: { type: "integer" },
-        endingCashCents: { type: "integer" },
-        balanceSheetCashCents: { type: "integer" },
+        beginningCashCents: {
+          type: "integer",
+          description: "Cash balance before the window start (0 for all-time windows).",
+        },
+        endingCashCents: {
+          type: "integer",
+          description: "beginningCashCents + netCashChangeCents.",
+        },
+        balanceSheetCashCents: {
+          type: "integer",
+          description: "Balance Sheet cash as of the window end.",
+        },
         reconcilesWithBalanceSheet: { type: "boolean" },
+      },
+    },
+    StatementPeriod: {
+      type: "object",
+      description: "Resolved reporting window for a set of financial statements.",
+      required: ["periodId", "label", "from", "to"],
+      properties: {
+        periodId: { type: ["string", "null"] },
+        label: {
+          type: "string",
+          description: 'Fiscal period name, "All time", or "YYYY-MM-DD – YYYY-MM-DD".',
+        },
+        from: { type: ["string", "null"], format: "date-time" },
+        to: { type: ["string", "null"], format: "date-time" },
       },
     },
     FinancialStatements: {
       type: "object",
-      required: ["asOf", "incomeStatement", "balanceSheet", "cashFlowStatement", "trialBalance"],
+      required: [
+        "asOf",
+        "period",
+        "incomeStatement",
+        "balanceSheet",
+        "cashFlowStatement",
+        "trialBalance",
+      ],
       properties: {
-        asOf: { type: "string", format: "date-time" },
+        asOf: {
+          type: "string",
+          format: "date-time",
+          description: "Balance sheet date: the window end, or generation time for all time.",
+        },
+        period: schemaRef("StatementPeriod"),
         incomeStatement: schemaRef("IncomeStatement"),
         balanceSheet: schemaRef("BalanceSheet"),
         cashFlowStatement: schemaRef("CashFlowStatement"),
         trialBalance: schemaRef("TrialBalance"),
+      },
+    },
+    ComparativeFinancialStatements: {
+      type: "object",
+      required: ["periods"],
+      properties: {
+        periods: { type: "array", items: schemaRef("FinancialStatements") },
       },
     },
     ReverseEntryRequest: {
@@ -910,6 +993,65 @@ function buildCoreSchemas(): Record<string, OpenApiSchemaObject> {
         },
         auditLog: schemaRef("AuditLogEntry"),
         outboxEvent: schemaRef("OutboxEvent"),
+      },
+    },
+    // --- Scheduled transitions (straight-line installments) ---
+    RunSchedulesRequest: {
+      type: "object",
+      required: ["periodId"],
+      properties: {
+        periodId: { type: "string", minLength: 1 },
+        dryRun: { type: "boolean", default: false },
+      },
+    },
+    ScheduledRunItem: {
+      type: "object",
+      required: [
+        "moduleId",
+        "recordId",
+        "transitionId",
+        "journalEntryId",
+        "amountCents",
+        "completed",
+      ],
+      properties: {
+        moduleId: { type: "string" },
+        recordId: { type: "string" },
+        transitionId: { type: "string" },
+        journalEntryId: { type: ["string", "null"] },
+        amountCents: { type: "integer", minimum: 0 },
+        completed: { type: "boolean" },
+      },
+    },
+    ScheduledRunSkip: {
+      type: "object",
+      required: ["moduleId", "recordId", "transitionId", "reason"],
+      properties: {
+        moduleId: { type: "string" },
+        recordId: { type: "string" },
+        transitionId: { type: "string" },
+        reason: {
+          type: "string",
+          enum: [
+            "already_posted_for_period",
+            "schedule_complete",
+            "not_started",
+            "period_locked",
+            "forbidden",
+            "error",
+          ],
+        },
+        message: { type: "string" },
+      },
+    },
+    ScheduledRunResult: {
+      type: "object",
+      required: ["periodId", "dryRun", "executed", "skipped"],
+      properties: {
+        periodId: { type: "string" },
+        dryRun: { type: "boolean" },
+        executed: { type: "array", items: schemaRef("ScheduledRunItem") },
+        skipped: { type: "array", items: schemaRef("ScheduledRunSkip") },
       },
     },
   };
@@ -1073,7 +1215,10 @@ function buildCorePaths(): Record<string, OpenApiPathItemObject> {
       get: {
         operationId: "getTrialBalance",
         summary: "Get live trial balance",
+        description:
+          "Per-account debit/credit totals. With periodId or to, the trial balance is cumulative as of the window end.",
         tags: ["Ledger"],
+        parameters: statementPeriodParamRefs(),
         responses: {
           "200": {
             description: "Aggregated debit/credit totals per General Ledger account",
@@ -1105,12 +1250,30 @@ function buildCorePaths(): Record<string, OpenApiPathItemObject> {
         operationId: "getFinancialStatements",
         summary: "Get three-statement financial report",
         description:
-          "Returns live Income Statement, Balance Sheet, and Direct-Method Cash Flow Statement derived from the immutable General Ledger.",
+          "Returns live Income Statement, Balance Sheet, and Direct-Method Cash Flow Statement derived from the immutable General Ledger. With periodId or from/to, the Income Statement and Cash Flow cover entries posted within the window (period-end closing entries excluded from the P&L) while the Balance Sheet is cumulative as of the window end.",
         tags: ["Ledger"],
+        parameters: statementPeriodParamRefs(),
         responses: {
           "200": {
             description: "Financial statements with accounting equation and cash reconciliation",
             content: jsonContent(schemaRef("FinancialStatements")),
+          },
+          ...errorResponses(),
+        },
+      },
+    },
+    "/api/ledger/statements/compare": {
+      get: {
+        operationId: "getComparativeFinancialStatements",
+        summary: "Compare financial statements across fiscal periods",
+        description:
+          "Returns one FinancialStatements per requested fiscal period, in request order, from a single ledger snapshot. At most 12 periods; unknown ids respond 404.",
+        tags: ["Ledger"],
+        parameters: [paramRef("StatementPeriodIdsQuery")],
+        responses: {
+          "200": {
+            description: "Period-scoped financial statements, one per requested period",
+            content: jsonContent(schemaRef("ComparativeFinancialStatements")),
           },
           ...errorResponses(),
         },
@@ -1131,6 +1294,7 @@ function buildCorePaths(): Record<string, OpenApiPathItemObject> {
             description: "Cash account code to analyze (defaults to 1000).",
             schema: { type: "string", default: "1000" },
           },
+          ...statementPeriodParamRefs(),
         ],
         responses: {
           "200": {
@@ -1296,6 +1460,27 @@ function buildCorePaths(): Record<string, OpenApiPathItemObject> {
           "200": {
             description: "Sealed period, optional closing entry, audit log, and outbox event",
             content: jsonContent(schemaRef("ClosePeriodResponse")),
+          },
+          ...errorResponses(),
+        },
+      },
+    },
+    "/api/schedules/run": {
+      post: {
+        operationId: "runScheduledTransitions",
+        summary: "Run scheduled (straight-line) transitions for a fiscal period",
+        description:
+          "Posts one installment of every scheduled transition for each record in a source state, dated at the period end. Idempotent per record, transition, and period; RBAC denials, locked periods, unstarted and completed schedules are reported as skips. `dryRun` computes amounts without writing.",
+        tags: ["Schedules"],
+        parameters: [...actorHeaderRefs()],
+        requestBody: {
+          required: true,
+          content: jsonContent(schemaRef("RunSchedulesRequest")),
+        },
+        responses: {
+          "200": {
+            description: "Executed installments and skipped records",
+            content: jsonContent(schemaRef("ScheduledRunResult")),
           },
           ...errorResponses(),
         },
@@ -1609,6 +1794,7 @@ export function generateOpenApiSpec(
     { name: "Ledger", description: "Immutable double-entry General Ledger and reporting API." },
     { name: "Outbox", description: "Transactional outbox inspection and dispatch API." },
     { name: "Periods", description: "Fiscal period locking and permanent close endpoints." },
+    { name: "Schedules", description: "Scheduled multi-period straight-line transitions." },
   ];
 
   for (const manifest of manifests) {

@@ -7,10 +7,10 @@ Open-source, AI-forward ERP & Software Module Factory.
 ## Monorepo Layout
 
 ```
-├── docs/adr/                          # Versioned Architecture Decision Records (ADR-0001..0014)
+├── docs/adr/                          # Versioned Architecture Decision Records (ADR-0001..0016)
 ├── docker-compose.yml                 # Local PostgreSQL 16 production-parity stack
 ├── packages/
-│   ├── kernel/                        # IMMUTABLE (@tenon/kernel) — Double-entry GL, reversals, period close, RBAC, transitions, audit log, transactional outbox (pg-boss), Three-Statement Financials (P&L, BS, Cash Flow), Trial Balance & account ledger drill-down, Hono router
+│   ├── kernel/                        # IMMUTABLE (@tenon/kernel) — Double-entry GL, reversals, period close, RBAC, transitions, audit log, transactional outbox (pg-boss), Three-Statement Financials (P&L, BS, Cash Flow), Trial Balance & account ledger drill-down, period-scoped/comparative statements, straight-line schedule runner, Hono router
 │   ├── manifest-sdk/                  # IMMUTABLE (@tenon/manifest-sdk) — ModuleManifest TypeScript types, Zod validators, derived computations
 │   ├── sim-harness/                   # IMMUTABLE (@tenon/sim-harness) — PGlite simulation env, assertKernelInvariants(), fast-check fuzzer
 │   ├── cli/                           # (@tenon/cli) — Module Factory CLI (scaffold, validate, fuzz, export-schema, coa)
@@ -51,6 +51,8 @@ All core invariants and architectural contracts are versioned in [`docs/adr/`](.
 - [ADR-0012](./docs/adr/0012-dynamic-openapi-and-nine-module-erp.md) (`v1.0.0`): Dynamic OpenAPI 3.1 Specification & Nine-Module ERP Suite
 - [ADR-0013](./docs/adr/0013-trial-balance-account-ledger-and-coa-governance.md) (`v1.0.0`): Trial Balance, Account Ledger Drill-Down, Debt-Financing Classification & Chart-of-Accounts Governance
 - [ADR-0014](./docs/adr/0014-debt-financing-prepaids-and-eleven-module-erp.md) (`v1.0.0`): Notes Payable, Prepaid Expenses & Eleven-Module ERP Suite
+- [ADR-0015](./docs/adr/0015-period-scoped-and-comparative-statements.md) (`v1.0.0`): Period-Scoped & Comparative Financial Statements
+- [ADR-0016](./docs/adr/0016-straight-line-schedules-and-scheduled-transitions.md) (`v1.0.0`): Straight-Line Schedules & the Scheduled-Transition Runner
 
 ## Quick Start
 

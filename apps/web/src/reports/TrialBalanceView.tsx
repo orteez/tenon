@@ -2,6 +2,12 @@ import { useQuery } from "@tanstack/react-query";
 import { formatMoneyCents } from "@tenon/manifest-sdk";
 import { AlertTriangle, BookOpen, CheckCircle2, RotateCcw, Scale, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ALL_TIME_LABEL,
+  type PeriodOption,
+  PeriodSelector,
+  formatPeriodDate,
+} from "./PeriodSelector.js";
 
 export type AccountTypeDto = "asset" | "liability" | "equity" | "revenue" | "expense";
 
@@ -52,6 +58,12 @@ export interface TrialBalanceViewProps {
   error: unknown;
   /** Loads the general-ledger drill-down for one account (react-query key `["account-ledger", code]`). */
   loadAccountLedger: (accountCode: string) => Promise<AccountLedgerDto>;
+  /** Fiscal periods for the selector; the selector is hidden without `onPeriodIdChange`. */
+  periods?: readonly PeriodOption[];
+  periodsLoading?: boolean;
+  /** `null` = all time; otherwise the trial balance is as of that period's end. */
+  periodId?: string | null;
+  onPeriodIdChange?: (periodId: string | null) => void;
 }
 
 export const ACCOUNT_LEDGER_QUERY_KEY = "account-ledger";
@@ -319,8 +331,51 @@ export function TrialBalanceView({
   isLoading,
   error,
   loadAccountLedger,
+  periods,
+  periodsLoading = false,
+  periodId = null,
+  onPeriodIdChange,
 }: TrialBalanceViewProps) {
   const [selectedAccountCode, setSelectedAccountCode] = useState<string | null>(null);
+  const selectedPeriod = periodId ? periods?.find((p) => p.id === periodId) : undefined;
+
+  const periodBar = (
+    <section
+      aria-label="Trial balance period"
+      className="flex flex-wrap items-end justify-between gap-4 rounded-xl border border-stone-200 bg-white px-5 py-4 shadow-2xs"
+    >
+      <div className="min-w-0">
+        <div className="text-[10px] font-semibold tracking-wider text-stone-500 uppercase">
+          Balances as of
+        </div>
+        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-sm font-semibold text-stone-900">
+          <span className="break-words">{selectedPeriod?.name ?? ALL_TIME_LABEL}</span>
+          {selectedPeriod && selectedPeriod.status !== "open" && (
+            <span className="rounded border border-stone-300 bg-stone-50 px-1.5 py-px font-mono text-[9px] font-semibold tracking-wider text-stone-500 uppercase">
+              {selectedPeriod.status}
+            </span>
+          )}
+        </div>
+        <div className="mt-0.5 font-mono text-[11px] text-stone-500 tabular-nums">
+          {selectedPeriod
+            ? `Period end ${formatPeriodDate(selectedPeriod.endDate)}`
+            : "All postings to date"}
+        </div>
+      </div>
+      {onPeriodIdChange && (
+        <PeriodSelector
+          idPrefix="trial-balance"
+          periods={periods}
+          periodsLoading={periodsLoading}
+          value={periodId}
+          onChange={(next) => {
+            setSelectedAccountCode(null);
+            onPeriodIdChange(next);
+          }}
+        />
+      )}
+    </section>
+  );
 
   const groups = useMemo(() => {
     const lines = trialBalance?.lines ?? [];
@@ -339,13 +394,19 @@ export function TrialBalanceView({
   }, [trialBalance]);
 
   if (!trialBalance) {
-    if (error) return <ErrorPanel error={error} />;
     return (
-      <div
-        aria-live="polite"
-        className="rounded-lg border border-stone-200 bg-white p-8 text-center text-xs text-stone-400"
-      >
-        {isLoading ? "Loading trial balance from kernel..." : "Trial balance unavailable."}
+      <div className="space-y-5">
+        {periodBar}
+        {error ? (
+          <ErrorPanel error={error} />
+        ) : (
+          <div
+            aria-live="polite"
+            className="rounded-lg border border-stone-200 bg-white p-8 text-center text-xs text-stone-400"
+          >
+            {isLoading ? "Loading trial balance from kernel..." : "Trial balance unavailable."}
+          </div>
+        )}
       </div>
     );
   }
@@ -360,6 +421,7 @@ export function TrialBalanceView({
 
   return (
     <div className="space-y-5">
+      {periodBar}
       {error ? <ErrorPanel error={error} /> : null}
 
       <section
@@ -449,7 +511,7 @@ export function TrialBalanceView({
             The chart of accounts is empty.
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="relative overflow-x-auto">
             <table className="w-full border-collapse text-left text-xs">
               <caption className="sr-only">
                 Trial balance by account, grouped by account type

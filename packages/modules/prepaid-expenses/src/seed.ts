@@ -29,7 +29,7 @@ export const PREPAID_EXPENSE_PERSONAS: PrepaidExpensePersona[] = [
   {
     id: "actor_accountant",
     name: "Sofia Reyes",
-    title: "Staff Accountant (Amortize)",
+    title: "Staff Accountant (Amortize Period)",
     roles: ["accountant"],
   },
 ];
@@ -82,11 +82,13 @@ export const PREPAID_EXPENSE_SEEDS: PrepaidExpenseSeedRecord[] = [
         actorId: "actor_treasurer",
         actorRoles: ["treasurer"],
       },
-      {
-        transitionId: "amortize",
+      // Coverage 2026-01-01..2026-06-30 = 6 monthly installments of $4,000.00;
+      // the 6th installment completes the schedule and moves the record to "amortized".
+      ...Array.from({ length: 6 }, () => ({
+        transitionId: "amortize_period",
         actorId: "actor_accountant",
         actorRoles: ["accountant"],
-      },
+      })),
     ],
   },
   {

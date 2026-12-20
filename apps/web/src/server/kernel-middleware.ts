@@ -1,5 +1,10 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { createKernelApp, createRecord, executeTransition } from "@tenon/kernel";
+import {
+  createFiscalPeriod,
+  createKernelApp,
+  createRecord,
+  executeTransition,
+} from "@tenon/kernel";
 import type { ModuleManifest, RecordData, RecordLines } from "@tenon/manifest-sdk";
 import {
   CAPITAL_CONTRIBUTION_SEEDS,
@@ -18,7 +23,7 @@ import { PREPAID_EXPENSE_SEEDS, prepaidExpensesManifest } from "@tenon/module-pr
 import { PURCHASE_ORDER_SEEDS, purchaseOrdersManifest } from "@tenon/module-purchase-orders";
 import { SALES_INVOICE_SEEDS, salesInvoicesManifest } from "@tenon/module-sales-invoices";
 import { VENDOR_CREDIT_SEEDS, vendorCreditsManifest } from "@tenon/module-vendor-credits";
-import { createSimEnvironment } from "@tenon/sim-harness";
+import { type SimEnvironment, createSimEnvironment } from "@tenon/sim-harness";
 
 type ConnectMiddleware = (
   req: IncomingMessage,
@@ -68,12 +73,80 @@ async function seedModuleRecords(
   }
 }
 
+const MONTH_NAMES = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+export interface DevFiscalPeriodSpec {
+  id: string;
+  name: string;
+  startDate: Date;
+  endDate: Date;
+  status: "open" | "locked" | "closed";
+}
+
+/** Month index (UTC year * 12 + month) helpers. */
+function monthIndex(date: Date): number {
+  return date.getUTCFullYear() * 12 + date.getUTCMonth();
+}
+
 /**
- * Boots an in-memory PGlite database + immutable @tenon/kernel Hono router
- * hosting all 11 installed vertical modules on the single shared Double-Entry GL.
+ * Monthly dev-shell fiscal calendar: Jan 2026 through Mar 2027 (extended so the current month
+ * plus three more always exist, keeping `now`-dated seed postings inside a period).
+ * Jan–Mar 2026 are closed and Apr–Jun 2026 locked (no activity is ever dated there), so the
+ * period selector, schedule runner (`period_locked` skips) and lock statuses are demonstrable;
+ * every later month is open. Periods never overlap, so posting-date lookup is unambiguous.
  */
-export async function createKernelDevMiddleware(): Promise<ConnectMiddleware> {
-  const manifests: ModuleManifest[] = [
+export function buildDevFiscalPeriods(now: Date = new Date()): DevFiscalPeriodSpec[] {
+  const first = 2026 * 12; // Jan 2026
+  const last = Math.max(2027 * 12 + 2, monthIndex(now) + 3); // >= Mar 2027
+  const periods: DevFiscalPeriodSpec[] = [];
+  for (let idx = first; idx <= last; idx++) {
+    const year = Math.floor(idx / 12);
+    const month = idx % 12;
+    const status = idx < first + 3 ? "closed" : idx < first + 6 ? "locked" : "open";
+    periods.push({
+      id: `fy${year}_${String(month + 1).padStart(2, "0")}`,
+      name: `${MONTH_NAMES[month]} ${year}`,
+      startDate: new Date(Date.UTC(year, month, 1)),
+      endDate: new Date(Date.UTC(year, month + 1, 1) - 1),
+      status,
+    });
+  }
+  return periods;
+}
+
+/**
+ * Replaces the sim harness's single catch-all `fy_default` period (2020–2035) with monthly
+ * periods. Must run before any posting: the kernel resolves a posting date's period by range
+ * overlap and takes the first match, so overlapping periods would make attribution ambiguous.
+ */
+export async function installMonthlyFiscalPeriods(
+  env: SimEnvironment,
+  now: Date = new Date(),
+): Promise<DevFiscalPeriodSpec[]> {
+  await env.pglite.query("DELETE FROM fiscal_periods WHERE id = $1", [env.defaultPeriodId]);
+  const periods = buildDevFiscalPeriods(now);
+  for (const period of periods) {
+    await createFiscalPeriod(env.db, period);
+  }
+  return periods;
+}
+
+/** All 11 installed vertical modules hosted by the dev shell. */
+export function devShellManifests(): ModuleManifest[] {
+  return [
     purchaseOrdersManifest,
     salesInvoicesManifest,
     inventoryAdjustmentsManifest,
@@ -86,7 +159,19 @@ export async function createKernelDevMiddleware(): Promise<ConnectMiddleware> {
     notesPayableManifest,
     prepaidExpensesManifest,
   ];
+}
+
+/**
+ * Boots the exact dev-shell dataset: in-memory PGlite kernel, monthly fiscal periods, and all
+ * 11 modules seeded on the single shared Double-Entry GL. Shared by the Vite middleware and
+ * the workflow test so the test exercises what the browser sees.
+ */
+export async function createSeededDevEnvironment(
+  now: Date = new Date(),
+): Promise<{ env: SimEnvironment; manifests: ModuleManifest[] }> {
+  const manifests = devShellManifests();
   const env = await createSimEnvironment(manifests);
+  await installMonthlyFiscalPeriods(env, now);
 
   // Seed opening equity capitalization first so Cash and Equity start healthy
   await seedModuleRecords(env.db, capitalContributionsManifest, CAPITAL_CONTRIBUTION_SEEDS, {
@@ -144,6 +229,16 @@ export async function createKernelDevMiddleware(): Promise<ConnectMiddleware> {
     name: "Marcus Webb",
     roles: ["ap_clerk"],
   });
+
+  return { env, manifests };
+}
+
+/**
+ * Boots an in-memory PGlite database + immutable @tenon/kernel Hono router
+ * hosting all 11 installed vertical modules on the single shared Double-Entry GL.
+ */
+export async function createKernelDevMiddleware(): Promise<ConnectMiddleware> {
+  const { env, manifests } = await createSeededDevEnvironment();
 
   const app = createKernelApp({
     db: env.db,

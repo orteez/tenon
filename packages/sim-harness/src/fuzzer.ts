@@ -11,6 +11,7 @@ import {
   getRecord,
   hasAnyRole,
   listJournalEntries,
+  resolveTransitionSchedule,
   setFiscalPeriodStatus,
   updateRecord,
 } from "@tenon/kernel";
@@ -370,6 +371,8 @@ export async function runModuleFuzzSuite(
                     beforeRecord.lines,
                   );
                   evaluateTransitionGuards(transition, computed.data, computed.lines);
+                  // straight_line installments: completed schedules / invalid terms are 422s too
+                  await resolveTransitionSchedule(env.db, manifest, transition, beforeRecord);
                 } catch {
                   guardsPass = false;
                 }

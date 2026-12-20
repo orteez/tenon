@@ -29,7 +29,7 @@ export const DEFERRED_REVENUE_PERSONAS: DeferredRevenuePersona[] = [
   {
     id: "actor_rev_acct",
     name: "Priya Nair",
-    title: "Revenue Accountant (Recognize Revenue)",
+    title: "Revenue Accountant (Recognize Monthly Revenue)",
     roles: ["revenue_accountant"],
   },
 ];
@@ -82,11 +82,13 @@ export const DEFERRED_REVENUE_SEEDS: DeferredRevenueSeedRecord[] = [
         actorId: "actor_treasurer",
         actorRoles: ["treasurer"],
       },
-      {
-        transitionId: "recognize_revenue",
+      // Q1 service period (Jan-Mar) = 3 straight-line installments of $14,000;
+      // the third completes the schedule to "recognized".
+      ...Array.from({ length: 3 }, () => ({
+        transitionId: "recognize_period",
         actorId: "actor_rev_acct",
         actorRoles: ["revenue_accountant"],
-      },
+      })),
     ],
   },
   {

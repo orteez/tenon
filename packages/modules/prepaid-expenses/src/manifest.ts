@@ -5,7 +5,7 @@ export const prepaidExpensesManifest: ModuleManifest = defineModule({
   name: "Prepaid Expenses",
   version: "1.0.0",
   description:
-    "Prepaid vendor expense lifecycle covering upfront cash payment into Prepaid Expenses (1400) and amortization into Insurance & Subscriptions Expense (6400).",
+    "Prepaid vendor expense lifecycle covering upfront cash payment into Prepaid Expenses (1400) and monthly straight-line amortization into Insurance & Subscriptions Expense (6400).",
   entityName: "PrepaidExpense",
   tableName: "prepaid_expenses",
 
@@ -187,7 +187,7 @@ export const prepaidExpensesManifest: ModuleManifest = defineModule({
       id: "prepaid",
       label: "Prepaid",
       description:
-        "Upfront vendor payment settled from Operating Cash and recorded as a Prepaid Expenses asset.",
+        "Upfront vendor payment recorded as a Prepaid Expenses asset and released monthly on a straight-line schedule over the coverage period. Amount, line items, and coverage dates are locked.",
       initial: false,
       terminal: false,
       tone: "info",
@@ -198,7 +198,7 @@ export const prepaidExpensesManifest: ModuleManifest = defineModule({
       id: "amortized",
       label: "Amortized",
       description:
-        "Coverage period consumed; Prepaid Expenses asset reclassified to Insurance & Subscriptions Expense.",
+        "Final monthly installment posted; Prepaid Expenses asset fully reclassified to Insurance & Subscriptions Expense.",
       initial: false,
       terminal: true,
       tone: "success",
@@ -262,36 +262,57 @@ export const prepaidExpensesManifest: ModuleManifest = defineModule({
       ],
     },
     {
-      id: "amortize",
-      label: "Amortize",
+      id: "amortize_period",
+      label: "Amortize Period",
       description:
-        "Release Prepaid Expenses asset into Insurance & Subscriptions Expense as coverage is consumed.",
+        "Release one monthly straight-line installment of the Prepaid Expenses asset into Insurance & Subscriptions Expense; the final installment moves the prepaid to Amortized.",
       from: ["prepaid"],
-      to: "amortized",
+      to: "prepaid",
       allowedRoles: ["accountant", "finance_manager"],
       tone: "success",
+      schedule: { cadence: "monthly", completesTo: "amortized" },
       guards: [
         {
           type: "field_positive",
           field: "amountCents",
           message: "Prepaid amount must be greater than $0.00.",
         },
+        {
+          type: "field_present",
+          field: "coverageStart",
+          message: "Coverage start date is required to amortize the prepaid expense.",
+        },
+        {
+          type: "field_present",
+          field: "coverageEnd",
+          message: "Coverage end date is required to amortize the prepaid expense.",
+        },
       ],
       ledgerHooks: [
         {
           id: "post_prepaid_amortization",
-          descriptionTemplate: "Prepaid Expense Amortized for {{prepaidRef}} ({{vendorName}})",
+          descriptionTemplate: "Monthly Prepaid Amortization for {{prepaidRef}} ({{vendorName}})",
           entries: [
             {
               accountCode: "6400",
               side: "debit",
-              amount: { kind: "field", field: "amountCents" },
+              amount: {
+                kind: "straight_line",
+                totalField: "amountCents",
+                startField: "coverageStart",
+                endField: "coverageEnd",
+              },
               memoTemplate: "{{category}} expense recognized for {{prepaidRef}} ({{vendorName}})",
             },
             {
               accountCode: "1400",
               side: "credit",
-              amount: { kind: "field", field: "amountCents" },
+              amount: {
+                kind: "straight_line",
+                totalField: "amountCents",
+                startField: "coverageStart",
+                endField: "coverageEnd",
+              },
               memoTemplate: "Release Prepaid Expenses asset for {{prepaidRef}}",
             },
           ],
@@ -349,7 +370,7 @@ export const prepaidExpensesManifest: ModuleManifest = defineModule({
           },
           {
             id: "prepaid_balance",
-            label: "Prepaid Balance",
+            label: "Prepaid Cost (Amortizing)",
             aggregation: "sum",
             field: "amountCents",
             filterStates: ["prepaid"],

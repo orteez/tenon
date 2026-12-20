@@ -6,4 +6,5 @@ export * from "./ledger.js";
 export * from "./outbox.js";
 export * from "./rbac.js";
 export * from "./reports.js";
+export * from "./schedules.js";
 export * from "./schema.js";

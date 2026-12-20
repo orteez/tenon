@@ -20,6 +20,8 @@ This directory holds versioned Architecture Decision Records for **tenon**. Beca
 | [0012](./0012-dynamic-openapi-and-nine-module-erp.md) | Dynamic OpenAPI 3.1 Specification & Nine-Module ERP Suite | `1.0.0` | Accepted | 2026-12-18 |
 | [0013](./0013-trial-balance-account-ledger-and-coa-governance.md) | Trial Balance, Account Ledger Drill-Down, Debt-Financing Classification & CoA Governance | `1.0.0` | Accepted | 2026-12-19 |
 | [0014](./0014-debt-financing-prepaids-and-eleven-module-erp.md) | Notes Payable, Prepaid Expenses & Eleven-Module ERP Suite | `1.0.0` | Accepted | 2026-12-19 |
+| [0015](./0015-period-scoped-and-comparative-statements.md) | Period-Scoped & Comparative Financial Statements | `1.0.0` | Accepted | 2026-12-19 |
+| [0016](./0016-straight-line-schedules-and-scheduled-transitions.md) | Straight-Line Schedules & the Scheduled-Transition Runner | `1.0.0` | Accepted | 2026-12-19 |
 
 ## Versioning & Lifecycle Policy
 

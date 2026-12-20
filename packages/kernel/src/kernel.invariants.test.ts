@@ -25,6 +25,7 @@ import {
   executeTransition,
   getAccountLedger,
   getCashFlowStatement,
+  getComparativeFinancialStatements,
   getFinancialStatements,
   getTrialBalance,
   listOutboxEvents,
@@ -921,6 +922,7 @@ describe("@tenon/kernel core invariants", () => {
         netInvestingCents: 0,
         netFinancingCents: 0,
         netCashChangeCents: 0,
+        beginningCashCents: 0,
         endingCashCents: 0,
         balanceSheetCashCents: 0,
         reconcilesWithBalanceSheet: true,
@@ -1476,6 +1478,399 @@ describe("@tenon/kernel trial balance, account ledger, and long-term debt cash f
       });
 
       await assertKernelInvariants(env.db, [debtManifest]);
+    } finally {
+      await env.close();
+    }
+  });
+});
+
+describe("@tenon/kernel period-scoped and comparative financial statements", () => {
+  const periodManifest = defineModule({
+    ...miniManifest,
+    id: "period-reports",
+    name: "Period Reports",
+    chartOfAccounts: [
+      { code: "1000", name: "Cash", type: "asset", normalBalance: "debit" },
+      { code: "1200", name: "Accounts Receivable", type: "asset", normalBalance: "debit" },
+      { code: "1500", name: "Equipment", type: "asset", normalBalance: "debit" },
+      { code: "3000", name: "Owner Capital", type: "equity", normalBalance: "credit" },
+      { code: "4000", name: "Services Revenue", type: "revenue", normalBalance: "credit" },
+      { code: "6100", name: "Travel Expense", type: "expense", normalBalance: "debit" },
+    ],
+  });
+
+  type Line = { accountCode: string; side: "debit" | "credit"; amountCents: number };
+
+  async function setupTwoPeriods() {
+    const env = await createSimEnvironment([periodManifest]);
+    await createFiscalPeriod(env.db, {
+      id: "p_2026_11",
+      name: "November 2026",
+      startDate: new Date("2026-11-01T00:00:00.000Z"),
+      endDate: new Date("2026-11-30T23:59:59.999Z"),
+    });
+    await createFiscalPeriod(env.db, {
+      id: "p_2026_12",
+      name: "December 2026",
+      startDate: new Date("2026-12-01T00:00:00.000Z"),
+      endDate: new Date("2026-12-31T23:59:59.999Z"),
+    });
+    const rec = await createRecord(
+      env.db,
+      periodManifest,
+      { data: { claimNumber: "PER-1", amountCents: 1 } },
+      employee,
+    );
+    const post = (transitionId: string, date: string, lines: Line[]) =>
+      postJournalEntry(env.db, {
+        moduleId: periodManifest.id,
+        recordId: rec.record.id,
+        transitionId,
+        postingDate: new Date(date),
+        description: transitionId,
+        actorId: controller.id,
+        lines,
+      });
+    const postOctoberAndNovember = async () => {
+      // Prior activity (before November): owner capital
+      await post("capital", "2026-10-15T00:00:00.000Z", [
+        { accountCode: "1000", side: "debit", amountCents: 100_000 },
+        { accountCode: "3000", side: "credit", amountCents: 100_000 },
+      ]);
+      await post("nov_cash_sale", "2026-11-05T00:00:00.000Z", [
+        { accountCode: "1000", side: "debit", amountCents: 30_000 },
+        { accountCode: "4000", side: "credit", amountCents: 30_000 },
+      ]);
+      await post("nov_travel", "2026-11-10T00:00:00.000Z", [
+        { accountCode: "6100", side: "debit", amountCents: 8_000 },
+        { accountCode: "1000", side: "credit", amountCents: 8_000 },
+      ]);
+      await post("nov_credit_sale", "2026-11-20T15:00:00.000Z", [
+        { accountCode: "1200", side: "debit", amountCents: 5_000 },
+        { accountCode: "4000", side: "credit", amountCents: 5_000 },
+      ]);
+    };
+    const postDecember = async () => {
+      await post("dec_cash_sale", "2026-12-03T00:00:00.000Z", [
+        { accountCode: "1000", side: "debit", amountCents: 12_000 },
+        { accountCode: "4000", side: "credit", amountCents: 12_000 },
+      ]);
+      await post("dec_travel", "2026-12-08T00:00:00.000Z", [
+        { accountCode: "6100", side: "debit", amountCents: 4_500 },
+        { accountCode: "1000", side: "credit", amountCents: 4_500 },
+      ]);
+      await post("dec_equipment", "2026-12-15T00:00:00.000Z", [
+        { accountCode: "1500", side: "debit", amountCents: 20_000 },
+        { accountCode: "1000", side: "credit", amountCents: 20_000 },
+      ]);
+    };
+    return { env, postOctoberAndNovember, postDecember };
+  }
+
+  const equityBalance = (stmt: FinancialStatements, code: string) =>
+    stmt.balanceSheet.equityAccounts.find((a) => a.code === code)?.balanceCents ?? 0;
+
+  it("isolates per-period P&L, keeps the balance sheet cumulative, and reconciles beginning/ending cash", async () => {
+    const { env, postOctoberAndNovember, postDecember } = await setupTwoPeriods();
+    try {
+      await postOctoberAndNovember();
+      await postDecember();
+
+      const nov = await getFinancialStatements(env.db, { periodId: "p_2026_11" });
+      expect(nov.period).toEqual({
+        periodId: "p_2026_11",
+        label: "November 2026",
+        from: "2026-11-01T00:00:00.000Z",
+        to: "2026-11-30T23:59:59.999Z",
+      });
+      expect(nov.asOf).toBe("2026-11-30T23:59:59.999Z");
+      expect(nov.incomeStatement.totalRevenueCents).toBe(35_000);
+      expect(nov.incomeStatement.totalExpenseCents).toBe(8_000);
+      expect(nov.incomeStatement.netIncomeCents).toBe(27_000);
+      // Balance sheet cumulative as of Nov 30 (includes October capital, excludes December)
+      expect(nov.balanceSheet.totalAssetsCents).toBe(127_000);
+      expect(nov.balanceSheet.totalEquityCents).toBe(100_000);
+      expect(nov.balanceSheet.retainedEarningsCents).toBe(27_000);
+      expect(nov.balanceSheet.equationHolds).toBe(true);
+      expect(nov.trialBalance.isBalanced).toBe(true);
+      expect(nov.trialBalance.lines.find((l) => l.accountCode === "1500")).toBeUndefined();
+      // Cash flow: beginning (before Nov 1) + net change = ending = BS cash as of Nov 30
+      expect(nov.cashFlowStatement.beginningCashCents).toBe(100_000);
+      expect(nov.cashFlowStatement.netCashChangeCents).toBe(22_000);
+      expect(nov.cashFlowStatement.endingCashCents).toBe(122_000);
+      expect(nov.cashFlowStatement.balanceSheetCashCents).toBe(122_000);
+      expect(nov.cashFlowStatement.reconcilesWithBalanceSheet).toBe(true);
+      expect(nov.cashFlowStatement.financingActivities).toEqual([]);
+
+      const dec = await getFinancialStatements(env.db, { periodId: "p_2026_12" });
+      expect(dec.period.label).toBe("December 2026");
+      expect(dec.incomeStatement.totalRevenueCents).toBe(12_000);
+      expect(dec.incomeStatement.totalExpenseCents).toBe(4_500);
+      expect(dec.incomeStatement.netIncomeCents).toBe(7_500);
+      expect(dec.balanceSheet.totalAssetsCents).toBe(134_500);
+      expect(dec.balanceSheet.retainedEarningsCents).toBe(34_500);
+      expect(dec.balanceSheet.equationHolds).toBe(true);
+      expect(dec.cashFlowStatement.beginningCashCents).toBe(122_000);
+      expect(dec.cashFlowStatement.netOperatingCents).toBe(7_500);
+      expect(dec.cashFlowStatement.netInvestingCents).toBe(-20_000);
+      expect(dec.cashFlowStatement.endingCashCents).toBe(109_500);
+      expect(dec.cashFlowStatement.reconcilesWithBalanceSheet).toBe(true);
+
+      // Explicit date-only range: `to` is inclusive through the end of that UTC day
+      const range = await getFinancialStatements(env.db, { from: "2026-11-01", to: "2026-11-20" });
+      expect(range.period).toEqual({
+        periodId: null,
+        label: "2026-11-01 – 2026-11-20",
+        from: "2026-11-01T00:00:00.000Z",
+        to: "2026-11-20T23:59:59.999Z",
+      });
+      expect(range.incomeStatement.totalRevenueCents).toBe(35_000);
+      const rangeBefore3pm = await getFinancialStatements(env.db, {
+        from: "2026-11-01T00:00:00.000Z",
+        to: "2026-11-20T14:59:59.000Z",
+      });
+      expect(rangeBefore3pm.incomeStatement.totalRevenueCents).toBe(30_000);
+      expect(rangeBefore3pm.balanceSheet.equationHolds).toBe(true);
+
+      // Standalone cash flow and trial balance accept the same options
+      const cfDec = await getCashFlowStatement(env.db, { periodId: "p_2026_12" });
+      expect(cfDec.beginningCashCents).toBe(122_000);
+      expect(cfDec.endingCashCents).toBe(109_500);
+      expect(cfDec.reconcilesWithBalanceSheet).toBe(true);
+      const cfRange = await getCashFlowStatement(env.db, "1000", {
+        from: "2026-12-01",
+        to: "2026-12-31",
+      });
+      expect(cfRange).toEqual(cfDec);
+      const tbNov = await getTrialBalance(env.db, { to: "2026-11-30" });
+      expect(tbNov.isBalanced).toBe(true);
+      expect(tbNov.totalDebitCents).toBe(143_000);
+      expect(tbNov.lines.find((l) => l.accountCode === "1000")?.balanceCents).toBe(122_000);
+
+      // Default (no options) = all time, unchanged
+      const all = await getFinancialStatements(env.db);
+      expect(all.period).toEqual({ periodId: null, label: "All time", from: null, to: null });
+      expect(all.incomeStatement.netIncomeCents).toBe(34_500);
+      expect(all.balanceSheet.retainedEarningsCents).toBe(34_500);
+      expect(all.balanceSheet.totalAssetsCents).toBe(134_500);
+      expect(all.balanceSheet.equationHolds).toBe(true);
+      expect(all.cashFlowStatement.beginningCashCents).toBe(0);
+      expect(all.cashFlowStatement.endingCashCents).toBe(109_500);
+      expect(all.cashFlowStatement.reconcilesWithBalanceSheet).toBe(true);
+      const defaultCf = await getCashFlowStatement(env.db);
+      expect(defaultCf.beginningCashCents).toBe(0);
+      expect(defaultCf.endingCashCents).toBe(109_500);
+      expect((await getTrialBalance(env.db)).totalDebitCents).toBe(
+        all.trialBalance.totalDebitCents,
+      );
+
+      // Comparative statements share one snapshot and preserve request order
+      const comparison = await getComparativeFinancialStatements(env.db, [
+        { periodId: "p_2026_12" },
+        { periodId: "p_2026_11" },
+      ]);
+      expect(comparison.periods.map((p) => p.period.periodId)).toEqual(["p_2026_12", "p_2026_11"]);
+      expect(comparison.periods.map((p) => p.incomeStatement.netIncomeCents)).toEqual([
+        7_500, 27_000,
+      ]);
+
+      // Validation and not-found errors
+      await expect(
+        getFinancialStatements(env.db, { periodId: "p_missing" }),
+      ).rejects.toBeInstanceOf(RecordNotFoundError);
+      await expect(
+        getFinancialStatements(env.db, { from: "2026-12-31", to: "2026-11-01" }),
+      ).rejects.toBeInstanceOf(ValidationError);
+      await expect(getFinancialStatements(env.db, { from: "not-a-date" })).rejects.toBeInstanceOf(
+        ValidationError,
+      );
+      await expect(getFinancialStatements(env.db, { to: "2026-02-31" })).rejects.toBeInstanceOf(
+        ValidationError,
+      );
+      await expect(
+        getFinancialStatements(env.db, { periodId: "p_2026_11", from: "2026-11-01" }),
+      ).rejects.toBeInstanceOf(ValidationError);
+      await expect(getComparativeFinancialStatements(env.db, [])).rejects.toBeInstanceOf(
+        ValidationError,
+      );
+      await expect(
+        getComparativeFinancialStatements(
+          env.db,
+          Array.from({ length: 13 }, () => ({ periodId: "p_2026_11" })),
+        ),
+      ).rejects.toBeInstanceOf(ValidationError);
+      await expect(
+        getComparativeFinancialStatements(env.db, [
+          { periodId: "p_2026_11" },
+          { periodId: "nope" },
+        ]),
+      ).rejects.toBeInstanceOf(RecordNotFoundError);
+
+      await assertKernelInvariants(env.db, [periodManifest]);
+    } finally {
+      await env.close();
+    }
+  });
+
+  it("keeps closed-period P&L intact and the balance sheet equation holding after closeFiscalPeriod", async () => {
+    const { env, postOctoberAndNovember, postDecember } = await setupTwoPeriods();
+    try {
+      await postOctoberAndNovember();
+      const closed = await closeFiscalPeriod(env.db, {
+        periodId: "p_2026_11",
+        actor: controller,
+        reason: "November close",
+      });
+      expect(closed.closingEntry?.entry.postingDate.toISOString()).toBe("2026-11-30T23:59:59.999Z");
+      await postDecember();
+
+      // November P&L still reports its operating results (closing entry excluded)
+      const nov = await getFinancialStatements(env.db, { periodId: "p_2026_11" });
+      expect(nov.incomeStatement.totalRevenueCents).toBe(35_000);
+      expect(nov.incomeStatement.totalExpenseCents).toBe(8_000);
+      expect(nov.incomeStatement.netIncomeCents).toBe(27_000);
+      // ...while the Balance Sheet as of Nov 30 reflects the close into 3100
+      expect(equityBalance(nov, "3100")).toBe(27_000);
+      expect(nov.balanceSheet.totalEquityCents).toBe(127_000);
+      expect(nov.balanceSheet.retainedEarningsCents).toBe(0);
+      expect(nov.balanceSheet.totalAssetsCents).toBe(127_000);
+      expect(nov.balanceSheet.equationHolds).toBe(true);
+      expect(nov.cashFlowStatement.reconcilesWithBalanceSheet).toBe(true);
+
+      const dec = await getFinancialStatements(env.db, { periodId: "p_2026_12" });
+      expect(dec.incomeStatement.netIncomeCents).toBe(7_500);
+      expect(equityBalance(dec, "3100")).toBe(27_000);
+      expect(dec.balanceSheet.retainedEarningsCents).toBe(7_500);
+      expect(dec.balanceSheet.totalAssetsCents).toBe(134_500);
+      expect(dec.balanceSheet.totalLiabilitiesAndEquityCents).toBe(134_500);
+      expect(dec.balanceSheet.equationHolds).toBe(true);
+      expect(dec.cashFlowStatement.beginningCashCents).toBe(122_000);
+      expect(dec.cashFlowStatement.reconcilesWithBalanceSheet).toBe(true);
+
+      // All-time default keeps the prior semantics (closing entries included in the P&L)
+      const all = await getFinancialStatements(env.db);
+      expect(all.incomeStatement.netIncomeCents).toBe(7_500);
+      expect(all.balanceSheet.retainedEarningsCents).toBe(7_500);
+      expect(equityBalance(all, "3100")).toBe(27_000);
+      expect(all.balanceSheet.equationHolds).toBe(true);
+
+      await assertKernelInvariants(env.db, [periodManifest]);
+    } finally {
+      await env.close();
+    }
+  });
+
+  it("closes only activity through the period end when later-dated activity exists", async () => {
+    const { env, postOctoberAndNovember, postDecember } = await setupTwoPeriods();
+    try {
+      await postOctoberAndNovember();
+      await postDecember();
+      await closeFiscalPeriod(env.db, { periodId: "p_2026_11", actor: controller });
+
+      const comparison = await getComparativeFinancialStatements(env.db, [
+        { periodId: "p_2026_11" },
+        { periodId: "p_2026_12" },
+      ]);
+      const [nov, dec] = comparison.periods;
+      expect(nov?.incomeStatement.netIncomeCents).toBe(27_000);
+      expect(dec?.incomeStatement.netIncomeCents).toBe(7_500);
+      for (const stmt of comparison.periods) {
+        expect(stmt.balanceSheet.equationHolds).toBe(true);
+        expect(stmt.trialBalance.isBalanced).toBe(true);
+        expect(stmt.cashFlowStatement.reconcilesWithBalanceSheet).toBe(true);
+      }
+      expect(dec?.balanceSheet.totalAssetsCents).toBe(134_500);
+
+      // Nov 30 temporary accounts are zeroed; December's P&L is untouched by the November close.
+      const novTb = await getTrialBalance(env.db, { to: "2026-11-30" });
+      for (const line of novTb.lines) {
+        if (line.accountType === "revenue" || line.accountType === "expense") {
+          expect(line.balanceCents).toBe(0);
+        }
+      }
+      const allTime = await getFinancialStatements(env.db);
+      expect(allTime.incomeStatement.netIncomeCents).toBe(7_500);
+    } finally {
+      await env.close();
+    }
+  });
+
+  it("serves period-scoped and comparative statements over HTTP with 400/404 errors", async () => {
+    const { env, postOctoberAndNovember, postDecember } = await setupTwoPeriods();
+    try {
+      await postOctoberAndNovember();
+      await postDecember();
+      const app = createKernelApp({ db: env.db, manifests: [periodManifest] });
+      type ErrorBody = { error: { code: string; message: string } };
+
+      const novRes = await app.request("/api/ledger/statements?periodId=p_2026_11");
+      expect(novRes.status).toBe(200);
+      const nov = (await novRes.json()) as FinancialStatements;
+      expect(nov.period.periodId).toBe("p_2026_11");
+      expect(nov.incomeStatement.netIncomeCents).toBe(27_000);
+      expect(nov.balanceSheet.equationHolds).toBe(true);
+
+      const rangeRes = await app.request("/api/ledger/statements?from=2026-12-01&to=2026-12-31");
+      expect(rangeRes.status).toBe(200);
+      const range = (await rangeRes.json()) as FinancialStatements;
+      expect(range.period.label).toBe("2026-12-01 – 2026-12-31");
+      expect(range.incomeStatement.netIncomeCents).toBe(7_500);
+
+      const allRes = await app.request("/api/ledger/statements");
+      const all = (await allRes.json()) as FinancialStatements;
+      expect(all.period).toEqual({ periodId: null, label: "All time", from: null, to: null });
+      expect(all.incomeStatement.netIncomeCents).toBe(34_500);
+
+      const cfRes = await app.request("/api/ledger/cash-flow?periodId=p_2026_12");
+      expect(cfRes.status).toBe(200);
+      const cf = (await cfRes.json()) as CashFlowStatement;
+      expect(cf.beginningCashCents).toBe(122_000);
+      expect(cf.endingCashCents).toBe(109_500);
+      expect(cf.reconcilesWithBalanceSheet).toBe(true);
+
+      const tbRes = await app.request("/api/ledger/trial-balance?to=2026-11-30");
+      expect(tbRes.status).toBe(200);
+      const tb = (await tbRes.json()) as TrialBalance;
+      expect(tb.totalDebitCents).toBe(143_000);
+      expect(tb.isBalanced).toBe(true);
+
+      const compareRes = await app.request(
+        "/api/ledger/statements/compare?periodIds=p_2026_11,p_2026_12",
+      );
+      expect(compareRes.status).toBe(200);
+      const compare = (await compareRes.json()) as { periods: FinancialStatements[] };
+      expect(compare.periods.map((p) => p.period.label)).toEqual([
+        "November 2026",
+        "December 2026",
+      ]);
+      expect(compare.periods.map((p) => p.incomeStatement.netIncomeCents)).toEqual([27_000, 7_500]);
+
+      const expectError = async (path: string, status: number, code: string) => {
+        const res = await app.request(path);
+        expect(res.status, path).toBe(status);
+        expect(((await res.json()) as ErrorBody).error.code, path).toBe(code);
+      };
+      await expectError("/api/ledger/statements?periodId=p_missing", 404, "RECORD_NOT_FOUND");
+      await expectError("/api/ledger/cash-flow?periodId=p_missing", 404, "RECORD_NOT_FOUND");
+      await expectError("/api/ledger/trial-balance?periodId=p_missing", 404, "RECORD_NOT_FOUND");
+      await expectError(
+        "/api/ledger/statements?from=2026-12-31&to=2026-11-01",
+        400,
+        "VALIDATION_ERROR",
+      );
+      await expectError("/api/ledger/cash-flow?from=yesterday", 400, "VALIDATION_ERROR");
+      await expectError("/api/ledger/statements/compare", 400, "VALIDATION_ERROR");
+      await expectError("/api/ledger/statements/compare?periodIds=,", 400, "VALIDATION_ERROR");
+      await expectError(
+        `/api/ledger/statements/compare?periodIds=${Array.from({ length: 13 }, () => "p_2026_11").join(",")}`,
+        400,
+        "VALIDATION_ERROR",
+      );
+      await expectError(
+        "/api/ledger/statements/compare?periodIds=p_2026_11,p_missing",
+        404,
+        "RECORD_NOT_FOUND",
+      );
     } finally {
       await env.close();
     }

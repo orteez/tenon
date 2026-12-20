@@ -316,6 +316,10 @@ function formatAmountSource(amount: LedgerAmountSource): string {
       return `sum(${amount.relation}.${amount.field})`;
     case "constant":
       return `constant(${formatMoneyCents(amount.cents)})`;
+    case "straight_line":
+      return amount.installmentsField
+        ? `straight_line(${amount.totalField} / ${amount.installmentsField})`
+        : `straight_line(${amount.totalField}, ${amount.startField} → ${amount.endField})`;
   }
 }
 

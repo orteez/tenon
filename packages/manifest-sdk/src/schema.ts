@@ -139,6 +139,18 @@ export const LedgerAmountSourceSchema = z.discriminatedUnion("kind", [
     kind: z.literal("constant"),
     cents: z.number().int().positive(),
   }),
+  /**
+   * Multi-period straight-line installment of `totalField`. The installment count comes from
+   * exactly one of: `installmentsField` (an integer field) OR `startField` + `endField`
+   * (date fields; installments = calendar months spanned, inclusive, min 1).
+   */
+  z.object({
+    kind: z.literal("straight_line"),
+    totalField: IdentifierSchema,
+    installmentsField: IdentifierSchema.optional(),
+    startField: IdentifierSchema.optional(),
+    endField: IdentifierSchema.optional(),
+  }),
 ]);
 
 export const LedgerLineTemplateSchema = z.object({
@@ -163,6 +175,11 @@ export const TransitionToneSchema = z.enum([
   "danger",
 ]);
 
+export const TransitionScheduleSchema = z.object({
+  cadence: z.literal("monthly"),
+  completesTo: SnakeCaseIdSchema.optional(),
+});
+
 export const TransitionDefinitionSchema = z.object({
   id: SnakeCaseIdSchema,
   label: z.string().min(1),
@@ -176,6 +193,7 @@ export const TransitionDefinitionSchema = z.object({
   confirmMessage: z.string().optional(),
   guards: z.array(TransitionGuardSchema).default([]),
   ledgerHooks: z.array(LedgerPostingHookSchema).default([]),
+  schedule: TransitionScheduleSchema.optional(),
 });
 
 export const AccountTypeSchema = z.enum(["asset", "liability", "equity", "revenue", "expense"]);
@@ -264,6 +282,64 @@ export const SurfaceHintsSchema = z.object({
   desktop: DesktopSurfaceHintSchema.optional(),
   mobile: MobileSurfaceHintSchema.optional(),
 });
+
+type StraightLineSourceInput = Extract<
+  z.infer<typeof LedgerAmountSourceSchema>,
+  { kind: "straight_line" }
+>;
+
+function validateStraightLineSource(
+  source: StraightLineSourceInput,
+  fieldMap: ReadonlyMap<string, FieldDefinition>,
+): Array<{ key: string; message: string }> {
+  const issues: Array<{ key: string; message: string }> = [];
+  const expectType = (
+    key: "totalField" | "installmentsField" | "startField" | "endField",
+    allowed: readonly FieldType[],
+  ): void => {
+    const name = source[key];
+    if (name === undefined) return;
+    const field = fieldMap.get(name);
+    if (!field) {
+      issues.push({
+        key,
+        message: `Ledger straight_line ${key} references unknown field "${name}"`,
+      });
+    } else if (!allowed.includes(field.type)) {
+      issues.push({
+        key,
+        message: `Ledger straight_line ${key} "${name}" must be a field of type ${allowed.join(" or ")} (got ${field.type})`,
+      });
+    }
+  };
+
+  expectType("totalField", ["money", "integer"]);
+  expectType("installmentsField", ["integer"]);
+  expectType("startField", ["date", "datetime"]);
+  expectType("endField", ["date", "datetime"]);
+
+  const hasInstallments = source.installmentsField !== undefined;
+  const hasStart = source.startField !== undefined;
+  const hasEnd = source.endField !== undefined;
+  if (hasInstallments && (hasStart || hasEnd)) {
+    issues.push({
+      key: "installmentsField",
+      message:
+        "Ledger straight_line must set exactly one of installmentsField OR startField+endField, not both",
+    });
+  } else if (!hasInstallments && !hasStart && !hasEnd) {
+    issues.push({
+      key: "installmentsField",
+      message: "Ledger straight_line must set installmentsField OR both startField and endField",
+    });
+  } else if (!hasInstallments && hasStart !== hasEnd) {
+    issues.push({
+      key: hasStart ? "endField" : "startField",
+      message: "Ledger straight_line startField and endField must be set together",
+    });
+  }
+  return issues;
+}
 
 const BUILTIN_RECORD_COLUMNS = new Set(["id", "state", "version", "createdAt", "updatedAt"]);
 
@@ -492,6 +568,24 @@ export const ModuleManifestSchema = z
         });
       }
 
+      if (tr.schedule) {
+        if (!tr.from.includes(tr.to)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["transitions", idx, "schedule"],
+            message: `Scheduled transition "${tr.id}" must be a self-loop: "from" must include its "to" state "${tr.to}"`,
+          });
+        }
+        const completesTo = tr.schedule.completesTo;
+        if (completesTo !== undefined && !stateMap.has(completesTo)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["transitions", idx, "schedule", "completesTo"],
+            message: `Scheduled transition "${tr.id}" references unknown completesTo state "${completesTo}"`,
+          });
+        }
+      }
+
       for (const role of tr.allowedRoles) {
         if (!roleIds.has(role)) {
           ctx.addIssue({
@@ -552,6 +646,16 @@ export const ModuleManifestSchema = z
               path: ["transitions", idx, "ledgerHooks", hIdx, "entries", eIdx, "amount"],
               message: `Ledger amount references unknown field "${entry.amount.field}"`,
             });
+          }
+          if (entry.amount.kind === "straight_line") {
+            const amountPath = ["transitions", idx, "ledgerHooks", hIdx, "entries", eIdx, "amount"];
+            for (const issue of validateStraightLineSource(entry.amount, fieldMap)) {
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: [...amountPath, issue.key],
+                message: issue.message,
+              });
+            }
           }
           if (entry.amount.kind === "line_sum") {
             const amountField = entry.amount.field;
@@ -623,6 +727,8 @@ export type TransitionGuard = z.infer<typeof TransitionGuardSchema>;
 export type LedgerAmountSource = z.infer<typeof LedgerAmountSourceSchema>;
 export type LedgerLineTemplate = z.infer<typeof LedgerLineTemplateSchema>;
 export type LedgerPostingHook = z.infer<typeof LedgerPostingHookSchema>;
+export type TransitionSchedule = z.infer<typeof TransitionScheduleSchema>;
+export type StraightLineAmountSource = Extract<LedgerAmountSource, { kind: "straight_line" }>;
 export type TransitionTone = z.infer<typeof TransitionToneSchema>;
 export type TransitionDefinition = z.infer<typeof TransitionDefinitionSchema>;
 export type AccountType = z.infer<typeof AccountTypeSchema>;

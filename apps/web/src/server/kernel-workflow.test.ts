@@ -19,6 +19,7 @@ import { SALES_INVOICE_SEEDS, salesInvoicesManifest } from "@tenon/module-sales-
 import { VENDOR_CREDIT_SEEDS, vendorCreditsManifest } from "@tenon/module-vendor-credits";
 import { assertKernelInvariants, createSimEnvironment } from "@tenon/sim-harness";
 import { describe, expect, it } from "vitest";
+import { createSeededDevEnvironment } from "./kernel-middleware.js";
 
 interface GenericSeed {
   id: string;
@@ -301,6 +302,165 @@ describe("apps/web seeded kernel API workflow", () => {
         },
       );
       expect(blockedPost.status).toBe(423);
+
+      await assertKernelInvariants(env.db, manifests);
+    } finally {
+      await env.close();
+    }
+  });
+  it("boots the dev shell on non-overlapping monthly periods and runs scheduled installments per period", async () => {
+    const { env, manifests } = await createSeededDevEnvironment();
+    try {
+      const app = createKernelApp({
+        db: env.db,
+        manifests,
+        defaultActor: { id: "actor_finance_manager", roles: ["finance_manager"] },
+      });
+      const financeHeaders = {
+        "content-type": "application/json",
+        "x-tenon-actor-id": "actor_finance_manager",
+        "x-tenon-actor-roles": "finance_manager",
+      };
+      const runSchedules = async (
+        periodId: string,
+        dryRun: boolean,
+        headers: Record<string, string> = financeHeaders,
+      ) => {
+        const res = await app.request("/api/schedules/run", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ periodId, dryRun }),
+        });
+        expect(res.status).toBe(200);
+        return (await res.json()) as {
+          periodId: string;
+          dryRun: boolean;
+          executed: Array<{
+            moduleId: string;
+            recordId: string;
+            transitionId: string;
+            journalEntryId: string | null;
+            amountCents: number;
+            completed: boolean;
+          }>;
+          skipped: Array<{ recordId: string; transitionId: string; reason: string }>;
+        };
+      };
+
+      // 1. Monthly calendar replaces the catch-all default period; ranges never overlap.
+      const periodsRes = await app.request("/api/periods", { headers: financeHeaders });
+      const { periods } = (await periodsRes.json()) as {
+        periods: Array<{ id: string; startDate: string; endDate: string; status: string }>;
+      };
+      expect(periods.some((p) => p.id === env.defaultPeriodId)).toBe(false);
+      expect(periods.length).toBeGreaterThanOrEqual(15);
+      const sorted = [...periods].sort((a, b) => a.startDate.localeCompare(b.startDate));
+      expect(sorted[0]?.id).toBe("fy2026_01");
+      for (let i = 1; i < sorted.length; i++) {
+        const prev = sorted[i - 1];
+        const next = sorted[i];
+        expect(new Date(String(next?.startDate)).getTime()).toBe(
+          new Date(String(prev?.endDate)).getTime() + 1,
+        );
+      }
+      expect(periods.find((p) => p.id === "fy2026_03")?.status).toBe("closed");
+      expect(periods.find((p) => p.id === "fy2026_06")?.status).toBe("locked");
+      expect(periods.find((p) => p.id === "fy2026_10")?.status).toBe("open");
+
+      // Every seeded posting landed in exactly one monthly period.
+      const entriesRes = await app.request("/api/ledger/entries", { headers: financeHeaders });
+      const { entries } = (await entriesRes.json()) as {
+        entries: Array<{ entry: { id: string; periodId: string | null } }>;
+      };
+      expect(entries.length).toBeGreaterThan(0);
+      expect(entries.every((e) => e.entry.periodId !== null)).toBe(true);
+
+      const scheduledTransitions = manifests.flatMap((m) =>
+        m.transitions.filter((t) => t.schedule !== undefined),
+      );
+
+      // 2. A locked month posts nothing.
+      const locked = await runSchedules("fy2026_06", true);
+      expect(locked.executed).toEqual([]);
+      expect(
+        locked.skipped.every((s) => s.reason === "period_locked" || s.reason === "not_started"),
+      ).toBe(true);
+
+      // 3a. Seeds post their upfront payments "now", so an earlier open month (Oct 2026) must
+      // not receive installments dated before the records' first postings.
+      const october = await runSchedules("fy2026_10", true);
+      expect(october.executed).toEqual([]);
+      expect(october.skipped.every((s) => s.reason === "not_started")).toBe(true);
+
+      // 3b. Dry run, then real run for the current month: same installments, now journaled.
+      const today = new Date();
+      const currentPeriodId = `fy${today.getUTCFullYear()}_${String(today.getUTCMonth() + 1).padStart(2, "0")}`;
+      const currentPeriodEnd = new Date(
+        Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 0),
+      )
+        .toISOString()
+        .slice(0, 10);
+      const dry = await runSchedules(currentPeriodId, true);
+      expect(dry.dryRun).toBe(true);
+      expect(dry.executed.every((i) => i.journalEntryId === null && i.amountCents > 0)).toBe(true);
+      if (scheduledTransitions.length === 0) {
+        // No module declares a monthly schedule yet: the runner returns an empty-but-valid result.
+        expect(dry.executed).toEqual([]);
+        expect(dry.skipped).toEqual([]);
+      } else {
+        expect(dry.executed.length).toBeGreaterThan(0);
+      }
+
+      // RBAC: a guest is reported as forbidden per item, never posts.
+      const guest = await runSchedules(currentPeriodId, true, {
+        "content-type": "application/json",
+        "x-tenon-actor-id": "actor_guest",
+        "x-tenon-actor-roles": "guest",
+      });
+      expect(guest.executed).toEqual([]);
+      expect(guest.skipped.filter((s) => s.reason === "forbidden").length).toBe(
+        dry.executed.length,
+      );
+
+      const posted = await runSchedules(currentPeriodId, false);
+      expect(posted.dryRun).toBe(false);
+      expect(
+        posted.executed.map((i) => [i.recordId, i.transitionId, i.amountCents, i.completed]),
+      ).toEqual(dry.executed.map((i) => [i.recordId, i.transitionId, i.amountCents, i.completed]));
+      expect(posted.executed.every((i) => i.journalEntryId !== null)).toBe(true);
+
+      const afterRes = await app.request("/api/ledger/entries", { headers: financeHeaders });
+      const after = (await afterRes.json()) as {
+        entries: Array<{ entry: { id: string; periodId: string | null; postingDate: string } }>;
+      };
+      for (const item of posted.executed) {
+        const entry = after.entries.find((e) => e.entry.id === item.journalEntryId)?.entry;
+        expect(entry?.periodId).toBe(currentPeriodId);
+        expect(entry?.postingDate.slice(0, 10)).toBe(currentPeriodEnd);
+      }
+
+      // Idempotent per period: a re-run posts nothing new.
+      const rerun = await runSchedules(currentPeriodId, false);
+      expect(rerun.executed).toEqual([]);
+      expect(rerun.skipped.filter((s) => s.reason === "already_posted_for_period").length).toBe(
+        posted.executed.length,
+      );
+
+      // 4. Period-scoped statements and the GL stay balanced.
+      const stRes = await app.request(`/api/ledger/statements?periodId=${currentPeriodId}`, {
+        headers: financeHeaders,
+      });
+      expect(stRes.status).toBe(200);
+      const st = (await stRes.json()) as {
+        period: { periodId: string | null };
+        balanceSheet: { equationHolds: boolean };
+      };
+      expect(st.period.periodId).toBe(currentPeriodId);
+      expect(st.balanceSheet.equationHolds).toBe(true);
+
+      const tbRes = await app.request("/api/ledger/trial-balance", { headers: financeHeaders });
+      const tb = (await tbRes.json()) as { isBalanced: boolean };
+      expect(tb.isBalanced).toBe(true);
 
       await assertKernelInvariants(env.db, manifests);
     } finally {

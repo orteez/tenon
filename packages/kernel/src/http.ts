@@ -27,11 +27,15 @@ import {
 } from "./outbox.js";
 import type { Actor } from "./rbac.js";
 import {
+  MAX_COMPARATIVE_PERIODS,
+  type StatementPeriodOptions,
   getAccountLedger,
   getCashFlowStatement,
+  getComparativeFinancialStatements,
   getFinancialStatements,
   getTrialBalance,
 } from "./reports.js";
+import { runScheduledTransitions } from "./schedules.js";
 import type { OutboxEventStatus } from "./schema.js";
 
 export interface KernelAppOptions {
@@ -240,8 +244,25 @@ export function createKernelApp(options: KernelAppOptions): Hono {
     return c.json(result);
   });
 
+  /** Reads `?periodId=` or `?from=&to=` into statement window options (validated in reports). */
+  const statementPeriodFromQuery = (
+    query: (key: string) => string | undefined,
+  ): StatementPeriodOptions => {
+    const periodId = query("periodId")?.trim();
+    const from = query("from")?.trim();
+    const to = query("to")?.trim();
+    return {
+      ...(periodId ? { periodId } : {}),
+      ...(from ? { from } : {}),
+      ...(to ? { to } : {}),
+    };
+  };
+
   app.get("/api/ledger/trial-balance", async (c) => {
-    const trialBalance = await getTrialBalance(options.db);
+    const trialBalance = await getTrialBalance(
+      options.db,
+      statementPeriodFromQuery((key) => c.req.query(key)),
+    );
     return c.json(trialBalance);
   });
 
@@ -251,14 +272,42 @@ export function createKernelApp(options: KernelAppOptions): Hono {
   });
 
   app.get("/api/ledger/statements", async (c) => {
-    const statements = await getFinancialStatements(options.db);
+    const statements = await getFinancialStatements(
+      options.db,
+      statementPeriodFromQuery((key) => c.req.query(key)),
+    );
     return c.json(statements);
+  });
+
+  app.get("/api/ledger/statements/compare", async (c) => {
+    const periodIds = (c.req.queries("periodIds") ?? [])
+      .flatMap((value) => value.split(","))
+      .map((value) => value.trim())
+      .filter((value) => value.length > 0);
+    if (periodIds.length === 0) {
+      throw new ValidationError('Query parameter "periodIds" must list at least one period id');
+    }
+    if (periodIds.length > MAX_COMPARATIVE_PERIODS) {
+      throw new ValidationError(
+        `At most ${MAX_COMPARATIVE_PERIODS} periods can be compared (received ${periodIds.length})`,
+        { max: MAX_COMPARATIVE_PERIODS, received: periodIds.length },
+      );
+    }
+    const comparison = await getComparativeFinancialStatements(
+      options.db,
+      periodIds.map((periodId) => ({ periodId })),
+    );
+    return c.json(comparison);
   });
 
   app.get("/api/ledger/cash-flow", async (c) => {
     const rawAccount = c.req.query("account")?.trim();
     const cashAccountCode = rawAccount && rawAccount.length > 0 ? rawAccount : "1000";
-    const cashFlow = await getCashFlowStatement(options.db, cashAccountCode);
+    const cashFlow = await getCashFlowStatement(
+      options.db,
+      cashAccountCode,
+      statementPeriodFromQuery((key) => c.req.query(key)),
+    );
     return c.json(cashFlow);
   });
 
@@ -356,6 +405,23 @@ export function createKernelApp(options: KernelAppOptions): Hono {
       periodId: c.req.param("periodId"),
       actor,
       reason: body.data.reason,
+    });
+    return c.json(result);
+  });
+
+  // --- Scheduled transitions (straight-line installments) ---
+  app.post("/api/schedules/run", async (c) => {
+    const actor = parseActorFromHeaders(c.req.raw.headers, defaultActor);
+    const body = z
+      .object({ periodId: z.string().min(1), dryRun: z.boolean().optional() })
+      .safeParse(parseOptionalJsonBody(await c.req.text()));
+    if (!body.success) {
+      throw new ValidationError("Invalid schedule run payload", { issues: body.error.issues });
+    }
+    const result = await runScheduledTransitions(options.db, options.manifests, {
+      periodId: body.data.periodId,
+      actor,
+      dryRun: body.data.dryRun,
     });
     return c.json(result);
   });
