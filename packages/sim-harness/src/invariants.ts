@@ -51,6 +51,10 @@ export interface InvariantReport {
  *     matching outbox event, and no orphaned outbox events exist.
  *  8. Accounting Equation: Assets === Liabilities + Equity + Net Income (Retained Earnings).
  *  9. Cash Flow Reconciliation: Direct-Method Cash Flow Statement endingCashCents === balanceSheetCashCents.
+ * 10. Trial Balance: `isBalanced === true`, totals equal the raw ledger totals, every line's
+ *     debit/credit totals and normal-balance signed balance match the raw journal lines, lines
+ *     cover exactly the accounts with postings (sorted by code), and per-type trial-balance
+ *     totals agree with the Balance Sheet and Income Statement.
  */
 export async function assertKernelInvariants(
   db: KernelDatabase,
@@ -343,6 +347,89 @@ export async function assertKernelInvariants(
     throw new InvariantViolationError(
       `Cash flow reconciliation violated for account "${cashFlow.cashAccountCode}": endingCashCents (${cashFlow.endingCashCents}) !== balanceSheetCashCents (${cashFlow.balanceSheetCashCents})`,
     );
+  }
+
+  // 10. Trial Balance: balanced, consistent with raw journal lines and with the statements
+  const trialBalance = statements.trialBalance;
+  if (!trialBalance.isBalanced) {
+    throw new InvariantViolationError(
+      `Trial balance is not balanced: totalDebitCents (${trialBalance.totalDebitCents}) !== totalCreditCents (${trialBalance.totalCreditCents})`,
+    );
+  }
+  if (
+    trialBalance.totalDebitCents !== globalDebitCents ||
+    trialBalance.totalCreditCents !== globalCreditCents
+  ) {
+    throw new InvariantViolationError(
+      `Trial balance totals (${trialBalance.totalDebitCents}/${trialBalance.totalCreditCents}) disagree with ledger totals (${globalDebitCents}/${globalCreditCents})`,
+    );
+  }
+
+  const rawTotalsByCode = new Map<string, { debitCents: number; creditCents: number }>();
+  for (const line of allLines) {
+    const totals = rawTotalsByCode.get(line.accountCode) ?? { debitCents: 0, creditCents: 0 };
+    if (line.side === "debit") totals.debitCents += line.amountCents;
+    else totals.creditCents += line.amountCents;
+    rawTotalsByCode.set(line.accountCode, totals);
+  }
+  if (trialBalance.lines.length !== rawTotalsByCode.size) {
+    throw new InvariantViolationError(
+      `Trial balance has ${trialBalance.lines.length} lines but ${rawTotalsByCode.size} accounts have postings`,
+    );
+  }
+
+  const accountsByCode = new Map(allAccounts.map((a) => [a.code, a]));
+  const typeDebitMinusCredit = new Map<string, number>();
+  let previousCode: string | null = null;
+  for (const tbLine of trialBalance.lines) {
+    if (previousCode !== null && !(previousCode < tbLine.accountCode)) {
+      throw new InvariantViolationError(
+        `Trial balance lines are not strictly sorted by accountCode ("${previousCode}" before "${tbLine.accountCode}")`,
+      );
+    }
+    previousCode = tbLine.accountCode;
+
+    const raw = rawTotalsByCode.get(tbLine.accountCode);
+    const acct = accountsByCode.get(tbLine.accountCode);
+    if (!raw || !acct) {
+      throw new InvariantViolationError(
+        `Trial balance line for account "${tbLine.accountCode}" has no matching postings or account`,
+      );
+    }
+    if (raw.debitCents !== tbLine.debitCents || raw.creditCents !== tbLine.creditCents) {
+      throw new InvariantViolationError(
+        `Trial balance line "${tbLine.accountCode}" totals (${tbLine.debitCents}/${tbLine.creditCents}) disagree with journal lines (${raw.debitCents}/${raw.creditCents})`,
+      );
+    }
+    const expectedBalance =
+      acct.normalBalance === "credit"
+        ? raw.creditCents - raw.debitCents
+        : raw.debitCents - raw.creditCents;
+    if (tbLine.balanceCents !== expectedBalance) {
+      throw new InvariantViolationError(
+        `Trial balance line "${tbLine.accountCode}" balanceCents (${tbLine.balanceCents}) !== normal-balance signed net (${expectedBalance})`,
+      );
+    }
+    typeDebitMinusCredit.set(
+      tbLine.accountType,
+      (typeDebitMinusCredit.get(tbLine.accountType) ?? 0) + raw.debitCents - raw.creditCents,
+    );
+  }
+
+  const net = (type: string): number => typeDebitMinusCredit.get(type) ?? 0;
+  const statementChecks: Array<[string, number, number]> = [
+    ["assets", statements.balanceSheet.totalAssetsCents, net("asset")],
+    ["liabilities", statements.balanceSheet.totalLiabilitiesCents, -net("liability")],
+    ["equity", statements.balanceSheet.totalEquityCents, -net("equity")],
+    ["revenue", statements.incomeStatement.totalRevenueCents, -net("revenue")],
+    ["expenses", statements.incomeStatement.totalExpenseCents, net("expense")],
+  ];
+  for (const [label, statementCents, trialBalanceCents] of statementChecks) {
+    if (statementCents !== trialBalanceCents) {
+      throw new InvariantViolationError(
+        `Trial balance ${label} (${trialBalanceCents}) disagree with financial statements (${statementCents})`,
+      );
+    }
   }
 
   return {

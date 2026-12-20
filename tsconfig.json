@@ -36,6 +36,8 @@
       "@tenon/module-fixed-assets": ["packages/modules/fixed-assets/src/index.ts"],
       "@tenon/module-deferred-revenue": ["packages/modules/deferred-revenue/src/index.ts"],
       "@tenon/module-vendor-credits": ["packages/modules/vendor-credits/src/index.ts"],
+      "@tenon/module-notes-payable": ["packages/modules/notes-payable/src/index.ts"],
+      "@tenon/module-prepaid-expenses": ["packages/modules/prepaid-expenses/src/index.ts"],
       "@tenon/api": ["apps/api/src/index.ts"],
       "@tenon/desktop": ["apps/desktop/src/index.ts"],
       "@tenon/mobile": ["apps/mobile/src/index.ts"]

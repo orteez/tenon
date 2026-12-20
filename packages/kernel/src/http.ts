@@ -14,7 +14,6 @@ import {
 import { KernelError, ValidationError } from "./errors.js";
 import {
   closeFiscalPeriod,
-  getTrialBalance,
   listFiscalPeriods,
   listJournalEntries,
   reverseJournalEntry,
@@ -27,7 +26,12 @@ import {
   listOutboxEvents,
 } from "./outbox.js";
 import type { Actor } from "./rbac.js";
-import { getCashFlowStatement, getFinancialStatements } from "./reports.js";
+import {
+  getAccountLedger,
+  getCashFlowStatement,
+  getFinancialStatements,
+  getTrialBalance,
+} from "./reports.js";
 import type { OutboxEventStatus } from "./schema.js";
 
 export interface KernelAppOptions {
@@ -239,6 +243,11 @@ export function createKernelApp(options: KernelAppOptions): Hono {
   app.get("/api/ledger/trial-balance", async (c) => {
     const trialBalance = await getTrialBalance(options.db);
     return c.json(trialBalance);
+  });
+
+  app.get("/api/ledger/accounts/:accountCode/entries", async (c) => {
+    const ledger = await getAccountLedger(options.db, c.req.param("accountCode"));
+    return c.json(ledger);
   });
 
   app.get("/api/ledger/statements", async (c) => {

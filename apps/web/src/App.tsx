@@ -14,11 +14,14 @@ import {
   Code2,
   FileSpreadsheet,
   FlaskConical,
+  ListTree,
   Lock,
   LockOpen,
+  Menu,
   RotateCcw,
   Shield,
   UserCheck,
+  X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -27,6 +30,7 @@ import {
   closePeriodApi,
   createModuleRecord,
   dispatchOutboxApi,
+  fetchAccountLedger,
   fetchFinancialStatements,
   fetchJournalEntries,
   fetchModuleRecords,
@@ -42,14 +46,23 @@ import {
 } from "./lib/api.js";
 import { CollectionView, MetricStrip, RecordDetail } from "./primitives/index.js";
 import {
+  ACCOUNT_LEDGER_QUERY_KEY,
   type FinancialStatementsDto,
   FinancialStatementsView,
   type OutboxEventDto,
   OutboxMonitorView,
+  TrialBalanceView,
 } from "./reports/index.js";
 import { FactoryStudio } from "./studio/index.js";
 
-type ShellView = "module" | "ledger" | "statements" | "outbox" | "manifest" | "studio";
+type ShellView =
+  | "module"
+  | "ledger"
+  | "statements"
+  | "trial-balance"
+  | "outbox"
+  | "manifest"
+  | "studio";
 
 function buildActorsFromManifest(manifest: ModuleManifest | undefined): ActorIdentity[] {
   if (!manifest) {
@@ -82,6 +95,7 @@ function buildActorsFromManifest(manifest: ModuleManifest | undefined): ActorIde
 export function App() {
   const queryClient = useQueryClient();
   const [activeView, setActiveView] = useState<ShellView>("module");
+  const [isNavOpen, setIsNavOpen] = useState(false);
   const [selectedModuleId, setSelectedModuleId] = useState<string | null>(null);
   const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
   const [selectedActorId, setSelectedActorId] = useState<string>("actor_finance_manager");
@@ -174,6 +188,7 @@ export function App() {
       queryClient.invalidateQueries({ queryKey: ["trial-balance"] }),
       queryClient.invalidateQueries({ queryKey: ["journal-entries"] }),
       queryClient.invalidateQueries({ queryKey: ["financial-statements"] }),
+      queryClient.invalidateQueries({ queryKey: [ACCOUNT_LEDGER_QUERY_KEY] }),
       queryClient.invalidateQueries({ queryKey: ["outbox-events"] }),
       queryClient.invalidateQueries({ queryKey: ["periods"] }),
     ]);
@@ -301,11 +316,41 @@ export function App() {
 
   const tb = trialBalanceQuery.data;
 
+  // Close the mobile navigation drawer whenever the user navigates.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: navigation changes are the trigger
+  useEffect(() => {
+    setIsNavOpen(false);
+  }, [activeView, selectedModuleId, selectedRecordId]);
+
+  useEffect(() => {
+    if (!isNavOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsNavOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isNavOpen]);
+
   return (
     <div className="flex min-h-screen bg-[#f8f7f4] text-stone-900">
-      {/* Left Navigation Rail */}
-      <aside className="flex w-64 shrink-0 flex-col border-r border-stone-200/90 bg-white">
-        <div className="border-b border-stone-200 px-5 py-4">
+      {/* Mobile navigation backdrop */}
+      {isNavOpen && (
+        <button
+          type="button"
+          aria-label="Close navigation"
+          onClick={() => setIsNavOpen(false)}
+          className="fixed inset-0 z-30 bg-stone-900/30 lg:hidden"
+        />
+      )}
+
+      {/* Left Navigation Rail (off-canvas drawer below lg) */}
+      <aside
+        id="shell-navigation"
+        className={`fixed inset-y-0 left-0 z-40 flex w-64 shrink-0 flex-col overflow-y-auto border-r border-stone-200/90 bg-white transition-transform duration-200 lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${
+          isNavOpen ? "translate-x-0 shadow-xl" : "-translate-x-full"
+        }`}
+      >
+        <div className="flex items-center justify-between border-b border-stone-200 px-5 py-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-7 w-7 items-center justify-center rounded-md bg-stone-900 font-mono text-xs font-bold text-white">
               T
@@ -315,6 +360,14 @@ export function App() {
               <div className="font-mono text-[10px] text-stone-400">IMMUTABLE KERNEL SHELL</div>
             </div>
           </div>
+          <button
+            type="button"
+            aria-label="Close navigation"
+            onClick={() => setIsNavOpen(false)}
+            className="rounded-md p-1.5 text-stone-500 hover:bg-stone-100 lg:hidden"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
 
         <nav className="flex-1 space-y-6 p-3" aria-label="Workspace navigation">
@@ -388,6 +441,19 @@ export function App() {
                 Financial Statements
               </button>
               <button
+                id="nav-trial-balance"
+                type="button"
+                onClick={() => setActiveView("trial-balance")}
+                className={`flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium transition-colors ${
+                  activeView === "trial-balance"
+                    ? "bg-stone-900 text-white"
+                    : "text-stone-700 hover:bg-stone-100"
+                }`}
+              >
+                <ListTree className="h-3.5 w-3.5 opacity-80" />
+                Trial Balance &amp; GL
+              </button>
+              <button
                 id="nav-outbox-events"
                 type="button"
                 onClick={() => setActiveView("outbox")}
@@ -453,37 +519,51 @@ export function App() {
       {/* Main Workspace */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top Kernel Control Bar */}
-        <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-stone-200/90 bg-white/95 px-6 py-3 backdrop-blur-xs">
+        <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-stone-200/90 bg-white/95 px-4 py-3 backdrop-blur-xs sm:px-6">
+          <button
+            type="button"
+            aria-label="Open navigation"
+            aria-controls="shell-navigation"
+            aria-expanded={isNavOpen}
+            onClick={() => setIsNavOpen(true)}
+            className="-ml-1 rounded-md border border-stone-200 p-1.5 text-stone-700 hover:bg-stone-100 lg:hidden"
+          >
+            <Menu className="h-4 w-4" />
+          </button>
           <div className="min-w-0 flex-1">
             <h1 className="truncate text-sm font-semibold tracking-tight text-stone-900">
               {activeView === "ledger"
                 ? "Double-Entry General Ledger"
                 : activeView === "statements"
                   ? "Financial Statements"
-                  : activeView === "outbox"
-                    ? "Transactional Outbox"
-                    : activeView === "studio"
-                      ? "Factory Studio"
-                      : activeView === "manifest"
-                        ? `${activeManifest?.name ?? "Module"} — Manifest Contract`
-                        : (activeManifest?.surfaces.web.collection.title ?? "Loading...")}
+                  : activeView === "trial-balance"
+                    ? "Trial Balance & General Ledger"
+                    : activeView === "outbox"
+                      ? "Transactional Outbox"
+                      : activeView === "studio"
+                        ? "Factory Studio"
+                        : activeView === "manifest"
+                          ? `${activeManifest?.name ?? "Module"} — Manifest Contract`
+                          : (activeManifest?.surfaces.web.collection.title ?? "Loading...")}
             </h1>
             <p className="truncate text-xs text-stone-500">
               {activeView === "ledger"
                 ? "Immutable kernel trial balance and balanced journal entries across all modules"
                 : activeView === "statements"
                   ? "Live P&L, Balance Sheet, and Direct-Method Cash Flow Statement"
-                  : activeView === "outbox"
-                    ? "Atomic pg-boss transition events written inside every kernel state-machine transaction"
-                    : activeView === "studio"
-                      ? "Live ModuleManifest validation, GL blueprint, and primitive sandbox"
-                      : activeView === "manifest"
-                        ? "Zero custom UI screens — every table, form, state button, and GL hook is derived from this schema"
-                        : activeManifest?.surfaces.web.collection.subtitle}
+                  : activeView === "trial-balance"
+                    ? "Per-account debit/credit totals with drill-down into every posted journal line"
+                    : activeView === "outbox"
+                      ? "Atomic pg-boss transition events written inside every kernel state-machine transaction"
+                      : activeView === "studio"
+                        ? "Live ModuleManifest validation, GL blueprint, and primitive sandbox"
+                        : activeView === "manifest"
+                          ? "Zero custom UI screens — every table, form, state button, and GL hook is derived from this schema"
+                          : activeManifest?.surfaces.web.collection.subtitle}
             </p>
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             {/* Fiscal Period Lock Toggle + Close Period Control */}
             {primaryPeriod && (
               <div className="flex items-center gap-1.5">
@@ -554,7 +634,7 @@ export function App() {
             )}
 
             {/* RBAC Actor Switcher */}
-            <div className="flex items-center gap-1.5 rounded-md border border-stone-200 bg-stone-50 px-2.5 py-1">
+            <div className="flex min-w-0 max-w-full items-center gap-1.5 rounded-md border border-stone-200 bg-stone-50 px-2.5 py-1">
               <UserCheck className="h-3.5 w-3.5 text-stone-500" />
               <label htmlFor="actor-persona-select" className="sr-only">
                 Active RBAC Role
@@ -566,7 +646,7 @@ export function App() {
                   setSelectedActorId(e.target.value);
                   setKernelError(null);
                 }}
-                className="bg-transparent text-xs font-medium text-stone-800 focus:outline-none"
+                className="min-w-0 max-w-full truncate bg-transparent text-xs font-medium text-stone-800 focus:outline-none"
               >
                 {actors.map((a) => (
                   <option key={a.id} value={a.id}>
@@ -579,7 +659,7 @@ export function App() {
         </header>
 
         {/* Main Scroll Content */}
-        <main className="mx-auto w-full max-w-6xl flex-1 space-y-5 p-6">
+        <main className="mx-auto w-full max-w-6xl flex-1 space-y-5 p-4 sm:p-6">
           {activeView === "module" &&
             activeManifest &&
             (!selectedRecordId ? (
@@ -690,40 +770,42 @@ export function App() {
                     </span>
                   )}
                 </div>
-                <table className="w-full border-collapse text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-stone-200 bg-stone-50 text-[11px] font-medium text-stone-500 uppercase">
-                      <th className="px-5 py-2.5">Code</th>
-                      <th className="px-5 py-2.5">Account</th>
-                      <th className="px-5 py-2.5">Type</th>
-                      <th className="px-5 py-2.5 text-right">Debits</th>
-                      <th className="px-5 py-2.5 text-right">Credits</th>
-                      <th className="px-5 py-2.5 text-right">Net Balance</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-stone-100">
-                    {(tb?.accounts ?? []).map((acct) => (
-                      <tr key={acct.code} className="hover:bg-stone-50/70">
-                        <td className="px-5 py-3 font-mono font-medium text-stone-900">
-                          {acct.code}
-                        </td>
-                        <td className="px-5 py-3 text-stone-800">{acct.name}</td>
-                        <td className="px-5 py-3 font-mono text-[11px] text-stone-500 uppercase">
-                          {acct.type}
-                        </td>
-                        <td className="px-5 py-3 text-right font-mono tabular-nums text-stone-700">
-                          {formatMoneyCents(acct.debitCents)}
-                        </td>
-                        <td className="px-5 py-3 text-right font-mono tabular-nums text-stone-700">
-                          {formatMoneyCents(acct.creditCents)}
-                        </td>
-                        <td className="px-5 py-3 text-right font-mono font-semibold tabular-nums text-stone-900">
-                          {formatMoneyCents(acct.netBalanceCents)}
-                        </td>
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-stone-200 bg-stone-50 text-[11px] font-medium text-stone-500 uppercase">
+                        <th className="px-5 py-2.5">Code</th>
+                        <th className="px-5 py-2.5">Account</th>
+                        <th className="px-5 py-2.5">Type</th>
+                        <th className="px-5 py-2.5 text-right">Debits</th>
+                        <th className="px-5 py-2.5 text-right">Credits</th>
+                        <th className="px-5 py-2.5 text-right">Net Balance</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-stone-100">
+                      {(tb?.lines ?? []).map((acct) => (
+                        <tr key={acct.accountCode} className="hover:bg-stone-50/70">
+                          <td className="px-5 py-3 font-mono font-medium text-stone-900">
+                            {acct.accountCode}
+                          </td>
+                          <td className="px-5 py-3 text-stone-800">{acct.accountName}</td>
+                          <td className="px-5 py-3 font-mono text-[11px] text-stone-500 uppercase">
+                            {acct.accountType}
+                          </td>
+                          <td className="px-5 py-3 text-right font-mono tabular-nums text-stone-700">
+                            {formatMoneyCents(acct.debitCents)}
+                          </td>
+                          <td className="px-5 py-3 text-right font-mono tabular-nums text-stone-700">
+                            {formatMoneyCents(acct.creditCents)}
+                          </td>
+                          <td className="px-5 py-3 text-right font-mono font-semibold tabular-nums text-stone-900">
+                            {formatMoneyCents(acct.balanceCents)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
 
               <div className="rounded-xl border border-stone-200 bg-white shadow-2xs">
@@ -894,6 +976,14 @@ export function App() {
                 Loading live financial statements from kernel...
               </div>
             ))}
+          {activeView === "trial-balance" && (
+            <TrialBalanceView
+              trialBalance={trialBalanceQuery.data}
+              isLoading={trialBalanceQuery.isPending}
+              error={trialBalanceQuery.error}
+              loadAccountLedger={(accountCode) => fetchAccountLedger(accountCode, bootstrapActor)}
+            />
+          )}
           {activeView === "outbox" && (
             <OutboxMonitorView
               events={outboxQuery.data ?? []}

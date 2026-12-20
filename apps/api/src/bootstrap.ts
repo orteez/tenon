@@ -18,7 +18,9 @@ import {
   INVENTORY_ADJUSTMENT_SEEDS,
   inventoryAdjustmentsManifest,
 } from "@tenon/module-inventory-adjustments";
+import { NOTES_PAYABLE_SEEDS, notesPayableManifest } from "@tenon/module-notes-payable";
 import { PAYROLL_RUN_SEEDS, payrollRunsManifest } from "@tenon/module-payroll-runs";
+import { PREPAID_EXPENSE_SEEDS, prepaidExpensesManifest } from "@tenon/module-prepaid-expenses";
 import { PURCHASE_ORDER_SEEDS, purchaseOrdersManifest } from "@tenon/module-purchase-orders";
 import { SALES_INVOICE_SEEDS, salesInvoicesManifest } from "@tenon/module-sales-invoices";
 import { VENDOR_CREDIT_SEEDS, vendorCreditsManifest } from "@tenon/module-vendor-credits";
@@ -232,6 +234,24 @@ export function createDefaultModuleRegistry(
       seedCreator: {
         id: "actor_ap_clerk",
         name: "Hannah Lin",
+        roles: ["ap_clerk"],
+      },
+    },
+    {
+      manifest: notesPayableManifest,
+      seeds: NOTES_PAYABLE_SEEDS,
+      seedCreator: {
+        id: "actor_loan_officer",
+        name: "Rafael Ortiz",
+        roles: ["loan_officer"],
+      },
+    },
+    {
+      manifest: prepaidExpensesManifest,
+      seeds: PREPAID_EXPENSE_SEEDS,
+      seedCreator: {
+        id: "actor_ap_clerk",
+        name: "Marcus Webb",
         roles: ["ap_clerk"],
       },
     },

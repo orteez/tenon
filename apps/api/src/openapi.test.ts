@@ -98,6 +98,7 @@ describe("generateOpenApiSpec", () => {
         method: "post",
       },
       { path: "/api/ledger/trial-balance", method: "get" },
+      { path: "/api/ledger/accounts/{accountCode}/entries", method: "get" },
       { path: "/api/ledger/statements", method: "get" },
       { path: "/api/ledger/cash-flow", method: "get" },
       { path: "/api/ledger/entries", method: "get" },
@@ -130,6 +131,73 @@ describe("generateOpenApiSpec", () => {
     const statementsSchema = spec.components.schemas.FinancialStatements;
     expect(statementsSchema?.properties?.cashFlowStatement).toEqual({
       $ref: "#/components/schemas/CashFlowStatement",
+    });
+
+    // Trial balance and account ledger routes + component schemas
+    const tbOp = spec.paths["/api/ledger/trial-balance"]?.get;
+    expect(tbOp?.responses["200"]?.content?.["application/json"]?.schema).toEqual({
+      $ref: "#/components/schemas/TrialBalance",
+    });
+    const ledgerOp = spec.paths["/api/ledger/accounts/{accountCode}/entries"]?.get;
+    expect(ledgerOp?.operationId).toBe("getAccountLedger");
+    expect(ledgerOp?.parameters).toEqual([{ $ref: "#/components/parameters/AccountCodePath" }]);
+    expect(spec.components.parameters.AccountCodePath).toMatchObject({
+      name: "accountCode",
+      in: "path",
+      required: true,
+    });
+    expect(ledgerOp?.responses["200"]?.content?.["application/json"]?.schema).toEqual({
+      $ref: "#/components/schemas/AccountLedger",
+    });
+    expect(ledgerOp?.responses["404"]).toBeDefined();
+
+    const schemas = spec.components.schemas;
+    expect(schemas.TrialBalance?.required).toEqual(
+      expect.arrayContaining([
+        "lines",
+        "totalDebitCents",
+        "totalCreditCents",
+        "isBalanced",
+        "generatedAt",
+      ]),
+    );
+    expect(schemas.TrialBalance?.properties?.lines).toMatchObject({
+      type: "array",
+      items: { $ref: "#/components/schemas/TrialBalanceLine" },
+    });
+    expect(schemas.TrialBalanceLine?.required).toEqual([
+      "accountCode",
+      "accountName",
+      "accountType",
+      "debitCents",
+      "creditCents",
+      "balanceCents",
+    ]);
+    expect(schemas.AccountLedger?.required).toEqual([
+      "accountCode",
+      "accountName",
+      "accountType",
+      "entries",
+      "endingBalanceCents",
+    ]);
+    expect(schemas.AccountLedger?.properties?.entries).toMatchObject({
+      type: "array",
+      items: { $ref: "#/components/schemas/AccountLedgerEntry" },
+    });
+    expect(schemas.AccountLedgerEntry?.required).toEqual([
+      "journalEntryId",
+      "postedAt",
+      "memo",
+      "moduleId",
+      "recordId",
+      "debitCents",
+      "creditCents",
+      "runningBalanceCents",
+      "reversedEntryId",
+    ]);
+    expect(schemas.AccountLedgerEntry?.properties?.memo).toEqual({ type: ["string", "null"] });
+    expect(statementsSchema?.properties?.trialBalance).toEqual({
+      $ref: "#/components/schemas/TrialBalance",
     });
 
     assertAllRefsResolve(spec);

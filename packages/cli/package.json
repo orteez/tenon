@@ -14,6 +14,17 @@
   "dependencies": {
     "@tenon/kernel": "workspace:*",
     "@tenon/manifest-sdk": "workspace:*",
+    "@tenon/module-capital-contributions": "workspace:*",
+    "@tenon/module-deferred-revenue": "workspace:*",
+    "@tenon/module-expense-reports": "workspace:*",
+    "@tenon/module-fixed-assets": "workspace:*",
+    "@tenon/module-inventory-adjustments": "workspace:*",
+    "@tenon/module-notes-payable": "workspace:*",
+    "@tenon/module-payroll-runs": "workspace:*",
+    "@tenon/module-prepaid-expenses": "workspace:*",
+    "@tenon/module-purchase-orders": "workspace:*",
+    "@tenon/module-sales-invoices": "workspace:*",
+    "@tenon/module-vendor-credits": "workspace:*",
     "@tenon/sim-harness": "workspace:*"
   }
 }

@@ -7,13 +7,13 @@ Open-source, AI-forward ERP & Software Module Factory.
 ## Monorepo Layout
 
 ```
-├── docs/adr/                          # Versioned Architecture Decision Records (ADR-0001..0012)
+├── docs/adr/                          # Versioned Architecture Decision Records (ADR-0001..0014)
 ├── docker-compose.yml                 # Local PostgreSQL 16 production-parity stack
 ├── packages/
-│   ├── kernel/                        # IMMUTABLE (@tenon/kernel) — Double-entry GL, reversals, period close, RBAC, transitions, audit log, transactional outbox (pg-boss), Three-Statement Financials (P&L, BS, Cash Flow), Hono router
+│   ├── kernel/                        # IMMUTABLE (@tenon/kernel) — Double-entry GL, reversals, period close, RBAC, transitions, audit log, transactional outbox (pg-boss), Three-Statement Financials (P&L, BS, Cash Flow), Trial Balance & account ledger drill-down, Hono router
 │   ├── manifest-sdk/                  # IMMUTABLE (@tenon/manifest-sdk) — ModuleManifest TypeScript types, Zod validators, derived computations
 │   ├── sim-harness/                   # IMMUTABLE (@tenon/sim-harness) — PGlite simulation env, assertKernelInvariants(), fast-check fuzzer
-│   ├── cli/                           # (@tenon/cli) — Module Factory CLI (scaffold, validate, fuzz, export-schema)
+│   ├── cli/                           # (@tenon/cli) — Module Factory CLI (scaffold, validate, fuzz, export-schema, coa)
 │   └── modules/                       # AGENT-WRITABLE isolated 5-file vertical slices
 │       ├── purchase-orders/           # Procure-to-Pay (Inventory / GRNI / AP / Cash)
 │       ├── sales-invoices/            # Order-to-Cash (AR / Revenue / Cash)
@@ -23,10 +23,12 @@ Open-source, AI-forward ERP & Software Module Factory.
 │       ├── capital-contributions/     # Shareholder Equity Funding (Cash / Common Stock & Paid-In Capital)
 │       ├── fixed-assets/              # Fixed Assets & Straight-Line Depreciation (PP&E / Contra-Asset Accum. Depr. / Depr. Expense)
 │       ├── deferred-revenue/          # Deferred Revenue & Recognition (Cash / Deferred Revenue Liability / Revenue)
-│       └── vendor-credits/            # Vendor Credit Memos (AP / Inventory)
+│       ├── vendor-credits/            # Vendor Credit Memos (AP / Inventory)
+│       ├── notes-payable/             # Term Loans & Interest (Cash / Notes Payable / Interest Expense)
+│       └── prepaid-expenses/          # Prepaid Assets & Amortization (Cash / Prepaid Expenses / Expense)
 └── apps/
     ├── api/                           # IMMUTABLE (@tenon/api) — Standalone Hono runtime (PGlite or PostgreSQL 16 + pg-boss) + dynamic OpenAPI 3.1 (/api/openapi.json)
-    ├── web/                           # IMMUTABLE (@tenon/web) — 8 audited UI primitives + Factory Studio + Three-Statement Financials + Outbox Monitor
+    ├── web/                           # IMMUTABLE (@tenon/web) — 8 audited UI primitives + Factory Studio + Three-Statement Financials + Trial Balance drill-down + Outbox Monitor
     ├── desktop/                       # IMMUTABLE (@tenon/desktop) — Tauri v2 wrapper + capability-gated Hardware Bridge
     └── mobile/                        # IMMUTABLE (@tenon/mobile) — Expo + expo-sqlite Offline Intent Queue
 ```
@@ -47,14 +49,17 @@ All core invariants and architectural contracts are versioned in [`docs/adr/`](.
 - [ADR-0010](./docs/adr/0010-production-postgres-pg-boss-and-release-governance.md) (`v1.0.0`): Production PostgreSQL / `pg-boss` Runtime & Open-Source Release Governance
 - [ADR-0011](./docs/adr/0011-three-statement-cash-flow-and-reconciliation.md) (`v1.0.0`): Three-Statement Cash Flow & Reconciliation Invariant
 - [ADR-0012](./docs/adr/0012-dynamic-openapi-and-nine-module-erp.md) (`v1.0.0`): Dynamic OpenAPI 3.1 Specification & Nine-Module ERP Suite
+- [ADR-0013](./docs/adr/0013-trial-balance-account-ledger-and-coa-governance.md) (`v1.0.0`): Trial Balance, Account Ledger Drill-Down, Debt-Financing Classification & Chart-of-Accounts Governance
+- [ADR-0014](./docs/adr/0014-debt-financing-prepaids-and-eleven-module-erp.md) (`v1.0.0`): Notes Payable, Prepaid Expenses & Eleven-Module ERP Suite
 
 ## Quick Start
 
 ```bash
 bun install
-bun run dev:web          # Web shell + live PGlite kernel hosting all 9 modules
+bun run dev:web          # Web shell + live PGlite kernel hosting all 11 modules
 bun run dev:api          # Standalone Hono API server on port 3001 (OpenAPI 3.1 at /api/openapi.json)
-bun run tenon --help     # Module Factory CLI (scaffold / validate / fuzz)
+bun run tenon --help     # Module Factory CLI (scaffold / validate / fuzz / coa)
+bun run tenon coa        # Consolidated chart of accounts + cross-module conflict check
 ```
 
 For production-parity PostgreSQL 16 locally:

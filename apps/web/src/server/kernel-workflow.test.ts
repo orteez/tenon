@@ -11,7 +11,9 @@ import {
   INVENTORY_ADJUSTMENT_SEEDS,
   inventoryAdjustmentsManifest,
 } from "@tenon/module-inventory-adjustments";
+import { NOTES_PAYABLE_SEEDS, notesPayableManifest } from "@tenon/module-notes-payable";
 import { PAYROLL_RUN_SEEDS, payrollRunsManifest } from "@tenon/module-payroll-runs";
+import { PREPAID_EXPENSE_SEEDS, prepaidExpensesManifest } from "@tenon/module-prepaid-expenses";
 import { PURCHASE_ORDER_SEEDS, purchaseOrdersManifest } from "@tenon/module-purchase-orders";
 import { SALES_INVOICE_SEEDS, salesInvoicesManifest } from "@tenon/module-sales-invoices";
 import { VENDOR_CREDIT_SEEDS, vendorCreditsManifest } from "@tenon/module-vendor-credits";
@@ -132,7 +134,7 @@ describe("apps/web seeded kernel API workflow", () => {
     }
   });
 
-  it("runs all 9 seeded ERP modules with reconciled three-statement financials, reversals, outbox dispatch, and permanent period close", async () => {
+  it("runs all 11 seeded ERP modules with reconciled three-statement financials, reversals, outbox dispatch, and permanent period close", async () => {
     const manifests: ModuleManifest[] = [
       purchaseOrdersManifest,
       salesInvoicesManifest,
@@ -143,6 +145,8 @@ describe("apps/web seeded kernel API workflow", () => {
       fixedAssetsManifest,
       deferredRevenueManifest,
       vendorCreditsManifest,
+      notesPayableManifest,
+      prepaidExpensesManifest,
     ];
     const env = await createSimEnvironment(manifests);
     try {
@@ -179,6 +183,14 @@ describe("apps/web seeded kernel API workflow", () => {
         roles: ["billing_ops"],
       });
       await seedAll(env.db, vendorCreditsManifest, VENDOR_CREDIT_SEEDS, {
+        id: "actor_ap_clerk",
+        roles: ["ap_clerk"],
+      });
+      await seedAll(env.db, notesPayableManifest, NOTES_PAYABLE_SEEDS, {
+        id: "actor_loan_officer",
+        roles: ["loan_officer"],
+      });
+      await seedAll(env.db, prepaidExpensesManifest, PREPAID_EXPENSE_SEEDS, {
         id: "actor_ap_clerk",
         roles: ["ap_clerk"],
       });
@@ -231,7 +243,7 @@ describe("apps/web seeded kernel API workflow", () => {
       };
       expect(cf.reconcilesWithBalanceSheet).toBe(true);
       expect(cf.endingCashCents).toBe(cf.balanceSheetCashCents);
-      expect(cf.netFinancingCents).toBe(10_000_000); // capital contribution
+      expect(cf.netFinancingCents).toBe(35_000_000); // $100k capital contributions + $250k net notes payable principal (24xx → financing)
       expect(cf.netInvestingCents).toBeLessThan(0); // fixed assets capitalized
 
       // 3. Reverse a posted journal entry via HTTP and verify double-reversal is rejected

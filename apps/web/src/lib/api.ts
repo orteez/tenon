@@ -1,4 +1,5 @@
 import type { ModuleManifest, RecordData, RecordLines } from "@tenon/manifest-sdk";
+import type { AccountLedgerDto, TrialBalanceDto } from "../reports/TrialBalanceView.js";
 
 export interface ActorIdentity {
   id: string;
@@ -59,23 +60,6 @@ export interface JournalEntryDto {
     createdAt: string;
   };
   lines: JournalLineDto[];
-}
-
-export interface TrialBalanceAccountDto {
-  code: string;
-  name: string;
-  type: string;
-  normalBalance: string;
-  debitCents: number;
-  creditCents: number;
-  netBalanceCents: number;
-}
-
-export interface TrialBalanceDto {
-  accounts: TrialBalanceAccountDto[];
-  totalDebitCents: number;
-  totalCreditCents: number;
-  isBalanced: boolean;
 }
 
 export interface FiscalPeriodDto {
@@ -209,7 +193,14 @@ export async function triggerTransition(
 }
 
 export async function fetchTrialBalance(actor: ActorIdentity): Promise<TrialBalanceDto> {
-  return apiFetch("/api/ledger/trial-balance", actor);
+  return apiFetch<TrialBalanceDto>("/api/ledger/trial-balance", actor);
+}
+
+export async function fetchAccountLedger(
+  accountCode: string,
+  actor: ActorIdentity,
+): Promise<AccountLedgerDto> {
+  return apiFetch(`/api/ledger/accounts/${encodeURIComponent(accountCode)}/entries`, actor);
 }
 
 export async function fetchJournalEntries(actor: ActorIdentity): Promise<JournalEntryDto[]> {

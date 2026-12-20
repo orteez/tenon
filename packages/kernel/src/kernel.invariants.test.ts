@@ -1,4 +1,6 @@
 import {
+  type AccountLedger,
+  AccountNotFoundError,
   type Actor,
   type CashFlowStatement,
   type CloseFiscalPeriodResult,
@@ -11,6 +13,7 @@ import {
   RbacError,
   RecordNotFoundError,
   type ReverseJournalEntryResult,
+  type TrialBalance,
   UnbalancedLedgerError,
   ValidationError,
   closeFiscalPeriod,
@@ -20,6 +23,7 @@ import {
   createRecord,
   dispatchPendingOutboxEvents,
   executeTransition,
+  getAccountLedger,
   getCashFlowStatement,
   getFinancialStatements,
   getTrialBalance,
@@ -1132,6 +1136,338 @@ describe("@tenon/kernel core invariants", () => {
 
       // All kernel invariants including Cash Flow Reconciliation pass
       await assertKernelInvariants(env.db, [miniManifest]);
+    } finally {
+      await env.close();
+    }
+  });
+});
+
+describe("@tenon/kernel trial balance, account ledger, and long-term debt cash flow", () => {
+  it("computes trial balance totals, normal-balance signs, reversal netting, and account ledger running balances", async () => {
+    const env = await createSimEnvironment([miniManifest]);
+    try {
+      await seedChartOfAccounts(env.db, [
+        { code: "1200", name: "Accounts Receivable", type: "asset", normalBalance: "debit" },
+        { code: "2000", name: "Accounts Payable", type: "liability", normalBalance: "credit" },
+        { code: "3000", name: "Owner Equity", type: "equity", normalBalance: "credit" },
+        { code: "4000", name: "Product Revenue", type: "revenue", normalBalance: "credit" },
+      ]);
+
+      const rec = await createRecord(
+        env.db,
+        miniManifest,
+        { data: { claimNumber: "EXP-801", amountCents: 1_000 } },
+        employee,
+      );
+
+      const post = (
+        transitionId: string,
+        date: string,
+        description: string,
+        lines: { accountCode: string; side: "debit" | "credit"; amountCents: number }[],
+      ) =>
+        postJournalEntry(env.db, {
+          moduleId: miniManifest.id,
+          recordId: rec.record.id,
+          transitionId,
+          postingDate: new Date(date),
+          description,
+          actorId: controller.id,
+          lines,
+        });
+
+      const funding = await post("fund", "2026-06-01T00:00:00.000Z", "Owner funding", [
+        { accountCode: "1000", side: "debit", amountCents: 100_000 },
+        { accountCode: "3000", side: "credit", amountCents: 100_000 },
+      ]);
+      await post("invoice", "2026-06-02T00:00:00.000Z", "Credit sale", [
+        { accountCode: "1200", side: "debit", amountCents: 30_000 },
+        { accountCode: "4000", side: "credit", amountCents: 30_000 },
+      ]);
+      const collection = await post("collect", "2026-06-03T00:00:00.000Z", "Collect AR", [
+        { accountCode: "1000", side: "debit", amountCents: 20_000 },
+        { accountCode: "1200", side: "credit", amountCents: 20_000 },
+      ]);
+      const erroneous = await post("expense", "2026-06-04T00:00:00.000Z", "Erroneous travel", [
+        { accountCode: "6100", side: "debit", amountCents: 5_000 },
+        { accountCode: "1000", side: "credit", amountCents: 5_000 },
+      ]);
+      const reversal = await reverseJournalEntry(env.db, {
+        entryId: erroneous.entry.id,
+        actor: controller,
+        reason: "Posted in error",
+        postingDate: new Date("2026-06-05T00:00:00.000Z"),
+      });
+      // Two cash entries on the same posting date: ordering must fall back to journalEntryId
+      const sameDayA = await post("misc_a", "2026-06-06T00:00:00.000Z", "Same-day A", [
+        { accountCode: "1000", side: "debit", amountCents: 700 },
+        { accountCode: "4000", side: "credit", amountCents: 700 },
+      ]);
+      const sameDayB = await post("misc_b", "2026-06-06T00:00:00.000Z", "Same-day B", [
+        { accountCode: "6100", side: "debit", amountCents: 300 },
+        { accountCode: "1000", side: "credit", amountCents: 300 },
+      ]);
+
+      const tb = await getTrialBalance(env.db);
+      expect(tb.isBalanced).toBe(true);
+      expect(tb.totalDebitCents).toBe(161_000);
+      expect(tb.totalCreditCents).toBe(161_000);
+      expect(Number.isNaN(Date.parse(tb.generatedAt))).toBe(false);
+
+      // Only accounts with postings, sorted by code (2000 AP has no activity)
+      expect(tb.lines.map((l) => l.accountCode)).toEqual(["1000", "1200", "3000", "4000", "6100"]);
+      expect(tb.accounts.some((a) => a.code === "2000")).toBe(true);
+
+      const byCode = new Map(tb.lines.map((l) => [l.accountCode, l]));
+      expect(byCode.get("1000")).toEqual({
+        accountCode: "1000",
+        accountName: "Cash",
+        accountType: "asset",
+        debitCents: 125_700,
+        creditCents: 5_300,
+        balanceCents: 120_400,
+      });
+      expect(byCode.get("1200")).toMatchObject({ accountType: "asset", balanceCents: 10_000 });
+      // Credit-normal accounts report positive balances for credit surpluses
+      expect(byCode.get("3000")).toMatchObject({
+        accountType: "equity",
+        debitCents: 0,
+        creditCents: 100_000,
+        balanceCents: 100_000,
+      });
+      expect(byCode.get("4000")).toMatchObject({ accountType: "revenue", balanceCents: 30_700 });
+      // Reversal nets the erroneous expense; only the same-day 300 remains
+      expect(byCode.get("6100")).toMatchObject({
+        accountType: "expense",
+        debitCents: 5_300,
+        creditCents: 5_000,
+        balanceCents: 300,
+      });
+
+      const statements = await getFinancialStatements(env.db);
+      expect(statements.trialBalance.lines).toEqual(tb.lines);
+
+      const ledger = await getAccountLedger(env.db, "1000");
+      expect(ledger).toMatchObject({
+        accountCode: "1000",
+        accountName: "Cash",
+        accountType: "asset",
+        endingBalanceCents: 120_400,
+      });
+      const [firstSameDay, secondSameDay] =
+        sameDayA.entry.id < sameDayB.entry.id ? [sameDayA, sameDayB] : [sameDayB, sameDayA];
+      expect(ledger.entries.map((e) => e.journalEntryId)).toEqual([
+        funding.entry.id,
+        collection.entry.id,
+        erroneous.entry.id,
+        reversal.reversingEntry.entry.id,
+        firstSameDay.entry.id,
+        secondSameDay.entry.id,
+      ]);
+      expect(ledger.entries[0]).toEqual({
+        journalEntryId: funding.entry.id,
+        postedAt: "2026-06-01T00:00:00.000Z",
+        memo: "Owner funding",
+        moduleId: miniManifest.id,
+        recordId: rec.record.id,
+        debitCents: 100_000,
+        creditCents: 0,
+        runningBalanceCents: 100_000,
+        reversedEntryId: null,
+      });
+      expect(ledger.entries.slice(0, 4).map((e) => e.runningBalanceCents)).toEqual([
+        100_000, 120_000, 115_000, 120_000,
+      ]);
+      expect(ledger.entries[3]).toMatchObject({
+        moduleId: "kernel:ledger",
+        debitCents: 5_000,
+        creditCents: 0,
+        reversedEntryId: erroneous.entry.id,
+      });
+      expect(ledger.entries.at(-1)?.runningBalanceCents).toBe(120_400);
+
+      // Credit-normal running balance (4000 Revenue)
+      const revenueLedger = await getAccountLedger(env.db, "4000");
+      expect(revenueLedger.entries.map((e) => e.runningBalanceCents)).toEqual([30_000, 30_700]);
+      expect(revenueLedger.endingBalanceCents).toBe(byCode.get("4000")?.balanceCents);
+
+      // Every trial balance line agrees with its account ledger ending balance
+      for (const line of tb.lines) {
+        const acctLedger = await getAccountLedger(env.db, line.accountCode);
+        expect(acctLedger.endingBalanceCents).toBe(line.balanceCents);
+      }
+
+      // Known account with no postings returns an empty ledger
+      const apLedger = await getAccountLedger(env.db, "2000");
+      expect(apLedger.entries).toEqual([]);
+      expect(apLedger.endingBalanceCents).toBe(0);
+
+      await expect(getAccountLedger(env.db, "9999")).rejects.toBeInstanceOf(AccountNotFoundError);
+
+      await assertKernelInvariants(env.db, [miniManifest]);
+    } finally {
+      await env.close();
+    }
+  });
+
+  it("serves GET /api/ledger/trial-balance and /api/ledger/accounts/:accountCode/entries with 404 for unknown accounts", async () => {
+    const env = await createSimEnvironment([miniManifest]);
+    try {
+      const rec = await createRecord(
+        env.db,
+        miniManifest,
+        { data: { claimNumber: "EXP-802", amountCents: 2_500 } },
+        employee,
+      );
+      await executeTransition(env.db, miniManifest, {
+        recordId: rec.record.id,
+        transitionId: "reimburse",
+        actor: controller,
+        postingDate: new Date("2026-06-10T00:00:00.000Z"),
+      });
+
+      const app = createKernelApp({
+        db: env.db,
+        manifests: [miniManifest],
+        defaultActor: employee,
+      });
+
+      const tbRes = await app.request("/api/ledger/trial-balance");
+      expect(tbRes.status).toBe(200);
+      const tb = (await tbRes.json()) as TrialBalance;
+      expect(tb.isBalanced).toBe(true);
+      expect(tb.totalDebitCents).toBe(2_500);
+      expect(tb.lines).toEqual([
+        {
+          accountCode: "1000",
+          accountName: "Cash",
+          accountType: "asset",
+          debitCents: 0,
+          creditCents: 2_500,
+          balanceCents: -2_500,
+        },
+        {
+          accountCode: "6100",
+          accountName: "Travel Expense",
+          accountType: "expense",
+          debitCents: 2_500,
+          creditCents: 0,
+          balanceCents: 2_500,
+        },
+      ]);
+
+      const ledgerRes = await app.request("/api/ledger/accounts/6100/entries");
+      expect(ledgerRes.status).toBe(200);
+      const ledger = (await ledgerRes.json()) as AccountLedger;
+      expect(ledger.accountCode).toBe("6100");
+      expect(ledger.entries).toHaveLength(1);
+      expect(ledger.entries[0]).toMatchObject({
+        memo: "Reimburse EXP-802",
+        moduleId: miniManifest.id,
+        recordId: rec.record.id,
+        debitCents: 2_500,
+        creditCents: 0,
+        runningBalanceCents: 2_500,
+        reversedEntryId: null,
+      });
+      expect(ledger.endingBalanceCents).toBe(2_500);
+
+      const missingRes = await app.request("/api/ledger/accounts/9999/entries");
+      expect(missingRes.status).toBe(404);
+      const missing = (await missingRes.json()) as {
+        error: { code: string; message: string; details?: Record<string, unknown> };
+      };
+      expect(missing.error.code).toBe("ACCOUNT_NOT_FOUND");
+      expect(missing.error.details).toEqual({ accountCode: "9999" });
+    } finally {
+      await env.close();
+    }
+  });
+
+  it("classifies 24xx long-term debt counter-accounts as financing ahead of 15xx investing, keeping interest operating", async () => {
+    const debtManifest = defineModule({
+      ...miniManifest,
+      id: "test-notes",
+      name: "Test Notes",
+      chartOfAccounts: [
+        { code: "1000", name: "Cash", type: "asset", normalBalance: "debit" },
+        { code: "1500", name: "Equipment", type: "asset", normalBalance: "debit" },
+        { code: "2400", name: "Notes Payable", type: "liability", normalBalance: "credit" },
+        { code: "6500", name: "Interest Expense", type: "expense", normalBalance: "debit" },
+        { code: "6100", name: "Travel Expense", type: "expense", normalBalance: "debit" },
+      ],
+    });
+    const env = await createSimEnvironment([debtManifest]);
+    try {
+      const rec = await createRecord(
+        env.db,
+        debtManifest,
+        { data: { claimNumber: "NOTE-1", amountCents: 50_000 } },
+        employee,
+      );
+      const post = (
+        transitionId: string,
+        date: string,
+        lines: { accountCode: string; side: "debit" | "credit"; amountCents: number }[],
+      ) =>
+        postJournalEntry(env.db, {
+          moduleId: debtManifest.id,
+          recordId: rec.record.id,
+          transitionId,
+          postingDate: new Date(date),
+          description: transitionId,
+          actorId: controller.id,
+          lines,
+        });
+
+      // Borrow: DR 1000 / CR 2400 (+50,000 financing)
+      await post("borrow", "2026-07-01T00:00:00.000Z", [
+        { accountCode: "1000", side: "debit", amountCents: 50_000 },
+        { accountCode: "2400", side: "credit", amountCents: 50_000 },
+      ]);
+      // Interest payment: DR 6500 / CR 1000 (-500 operating)
+      await post("pay_interest", "2026-07-02T00:00:00.000Z", [
+        { accountCode: "6500", side: "debit", amountCents: 500 },
+        { accountCode: "1000", side: "credit", amountCents: 500 },
+      ]);
+      // Principal repayment: DR 2400 / CR 1000 (-10,000 financing)
+      await post("repay_principal", "2026-07-03T00:00:00.000Z", [
+        { accountCode: "2400", side: "debit", amountCents: 10_000 },
+        { accountCode: "1000", side: "credit", amountCents: 10_000 },
+      ]);
+      // Seller-financed equipment: DR 1500 60,000 / CR 2400 40,000 / CR 1000 20,000
+      // 24xx takes precedence over 15xx -> financing (-20,000)
+      await post("financed_equipment", "2026-07-04T00:00:00.000Z", [
+        { accountCode: "1500", side: "debit", amountCents: 60_000 },
+        { accountCode: "2400", side: "credit", amountCents: 40_000 },
+        { accountCode: "1000", side: "credit", amountCents: 20_000 },
+      ]);
+
+      const cf = await getCashFlowStatement(env.db);
+      expect(cf.financingActivities.map((i) => [i.counterAccountCode, i.amountCents])).toEqual([
+        ["2400", 50_000],
+        ["2400", -10_000],
+        ["2400", -20_000],
+      ]);
+      expect(cf.financingActivities[0]?.counterAccountName).toBe("Notes Payable");
+      expect(cf.netFinancingCents).toBe(20_000);
+      expect(cf.investingActivities).toEqual([]);
+      expect(cf.operatingActivities.map((i) => [i.counterAccountCode, i.amountCents])).toEqual([
+        ["6500", -500],
+      ]);
+      expect(cf.netOperatingCents).toBe(-500);
+      expect(cf.endingCashCents).toBe(19_500);
+      expect(cf.reconcilesWithBalanceSheet).toBe(true);
+
+      const tb = await getTrialBalance(env.db);
+      expect(tb.lines.find((l) => l.accountCode === "2400")).toMatchObject({
+        accountType: "liability",
+        debitCents: 10_000,
+        creditCents: 90_000,
+        balanceCents: 80_000,
+      });
+
+      await assertKernelInvariants(env.db, [debtManifest]);
     } finally {
       await env.close();
     }

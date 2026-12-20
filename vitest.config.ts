@@ -44,6 +44,14 @@ export default defineConfig({
         __dirname,
         "packages/modules/vendor-credits/src/index.ts",
       ),
+      "@tenon/module-notes-payable": path.resolve(
+        __dirname,
+        "packages/modules/notes-payable/src/index.ts",
+      ),
+      "@tenon/module-prepaid-expenses": path.resolve(
+        __dirname,
+        "packages/modules/prepaid-expenses/src/index.ts",
+      ),
       "@tenon/api": path.resolve(__dirname, "apps/api/src/index.ts"),
       "@tenon/desktop": path.resolve(__dirname, "apps/desktop/src/index.ts"),
       "@tenon/mobile": path.resolve(__dirname, "apps/mobile/src/index.ts"),

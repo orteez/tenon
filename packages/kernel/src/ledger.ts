@@ -11,6 +11,7 @@ import {
   ValidationError,
 } from "./errors.js";
 import { type Actor, assertActorHasRole } from "./rbac.js";
+import { getTrialBalance } from "./reports.js";
 import {
   type AuditLogRow,
   type FiscalPeriodRow,
@@ -74,23 +75,6 @@ export interface CloseFiscalPeriodResult {
   closingEntry: PostedJournalEntry | null;
   auditLog: AuditLogRow;
   outboxEvent: OutboxEventRow;
-}
-
-export interface TrialBalanceAccount {
-  code: string;
-  name: string;
-  type: string;
-  normalBalance: string;
-  debitCents: number;
-  creditCents: number;
-  netBalanceCents: number;
-}
-
-export interface TrialBalance {
-  accounts: TrialBalanceAccount[];
-  totalDebitCents: number;
-  totalCreditCents: number;
-  isBalanced: boolean;
 }
 
 export async function seedChartOfAccounts(
@@ -410,57 +394,6 @@ export async function listJournalEntries(
     entry,
     lines: linesByEntry.get(entry.id) ?? [],
   }));
-}
-
-export async function getTrialBalance(db: KernelExecutor): Promise<TrialBalance> {
-  const allAccounts = await db.select().from(accounts);
-  const allLines = await db.select().from(journalLines);
-
-  const totalsByCode = new Map<string, { debitCents: number; creditCents: number }>();
-  for (const acct of allAccounts) {
-    totalsByCode.set(acct.code, { debitCents: 0, creditCents: 0 });
-  }
-
-  let totalDebitCents = 0;
-  let totalCreditCents = 0;
-
-  for (const line of allLines) {
-    const current = totalsByCode.get(line.accountCode) ?? { debitCents: 0, creditCents: 0 };
-    if (line.side === "debit") {
-      current.debitCents += line.amountCents;
-      totalDebitCents += line.amountCents;
-    } else {
-      current.creditCents += line.amountCents;
-      totalCreditCents += line.amountCents;
-    }
-    totalsByCode.set(line.accountCode, current);
-  }
-
-  const trialAccounts: TrialBalanceAccount[] = allAccounts
-    .map((acct) => {
-      const totals = totalsByCode.get(acct.code) ?? { debitCents: 0, creditCents: 0 };
-      const netBalanceCents =
-        acct.normalBalance === "debit"
-          ? totals.debitCents - totals.creditCents
-          : totals.creditCents - totals.debitCents;
-      return {
-        code: acct.code,
-        name: acct.name,
-        type: acct.type,
-        normalBalance: acct.normalBalance,
-        debitCents: totals.debitCents,
-        creditCents: totals.creditCents,
-        netBalanceCents,
-      };
-    })
-    .sort((a, b) => a.code.localeCompare(b.code));
-
-  return {
-    accounts: trialAccounts,
-    totalDebitCents,
-    totalCreditCents,
-    isBalanced: totalDebitCents === totalCreditCents,
-  };
 }
 
 const RETAINED_EARNINGS_ACCOUNT: AccountDefinition = {

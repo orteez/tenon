@@ -12,7 +12,9 @@ import {
   INVENTORY_ADJUSTMENT_SEEDS,
   inventoryAdjustmentsManifest,
 } from "@tenon/module-inventory-adjustments";
+import { NOTES_PAYABLE_SEEDS, notesPayableManifest } from "@tenon/module-notes-payable";
 import { PAYROLL_RUN_SEEDS, payrollRunsManifest } from "@tenon/module-payroll-runs";
+import { PREPAID_EXPENSE_SEEDS, prepaidExpensesManifest } from "@tenon/module-prepaid-expenses";
 import { PURCHASE_ORDER_SEEDS, purchaseOrdersManifest } from "@tenon/module-purchase-orders";
 import { SALES_INVOICE_SEEDS, salesInvoicesManifest } from "@tenon/module-sales-invoices";
 import { VENDOR_CREDIT_SEEDS, vendorCreditsManifest } from "@tenon/module-vendor-credits";
@@ -68,7 +70,7 @@ async function seedModuleRecords(
 
 /**
  * Boots an in-memory PGlite database + immutable @tenon/kernel Hono router
- * hosting all 9 installed vertical modules on the single shared Double-Entry GL.
+ * hosting all 11 installed vertical modules on the single shared Double-Entry GL.
  */
 export async function createKernelDevMiddleware(): Promise<ConnectMiddleware> {
   const manifests: ModuleManifest[] = [
@@ -81,6 +83,8 @@ export async function createKernelDevMiddleware(): Promise<ConnectMiddleware> {
     fixedAssetsManifest,
     deferredRevenueManifest,
     vendorCreditsManifest,
+    notesPayableManifest,
+    prepaidExpensesManifest,
   ];
   const env = await createSimEnvironment(manifests);
 
@@ -128,6 +132,16 @@ export async function createKernelDevMiddleware(): Promise<ConnectMiddleware> {
   await seedModuleRecords(env.db, vendorCreditsManifest, VENDOR_CREDIT_SEEDS, {
     id: "actor_ap_clerk",
     name: "Hannah Lin",
+    roles: ["ap_clerk"],
+  });
+  await seedModuleRecords(env.db, notesPayableManifest, NOTES_PAYABLE_SEEDS, {
+    id: "actor_loan_officer",
+    name: "Rafael Ortiz",
+    roles: ["loan_officer"],
+  });
+  await seedModuleRecords(env.db, prepaidExpensesManifest, PREPAID_EXPENSE_SEEDS, {
+    id: "actor_ap_clerk",
+    name: "Marcus Webb",
     roles: ["ap_clerk"],
   });
 

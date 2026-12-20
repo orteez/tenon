@@ -971,8 +971,8 @@ export function FactoryStudio({ manifests }: FactoryStudioProps) {
     <div className="space-y-4">
       {/* Studio Control Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-stone-200/90 bg-white px-4 py-3 shadow-2xs">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex items-center gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5">
+          <div className="flex min-w-0 max-w-full items-center gap-2">
             <label
               htmlFor="studio-template-select"
               className="text-[11px] font-semibold tracking-wider text-stone-500 uppercase"
@@ -983,7 +983,7 @@ export function FactoryStudio({ manifests }: FactoryStudioProps) {
               id="studio-template-select"
               value={activeTemplate?.id ?? ""}
               onChange={(e) => handleSelectTemplate(e.target.value)}
-              className="rounded-md border border-stone-300 bg-stone-50 px-2.5 py-1.5 text-xs font-medium text-stone-900 focus:border-stone-900 focus:bg-white focus:outline-none"
+              className="min-w-0 max-w-full truncate rounded-md border border-stone-300 bg-stone-50 px-2.5 py-1.5 text-xs font-medium text-stone-900 focus:border-stone-900 focus:bg-white focus:outline-none"
             >
               {manifests.map((m) => (
                 <option key={m.id} value={m.id}>

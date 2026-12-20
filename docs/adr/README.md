@@ -18,6 +18,8 @@ This directory holds versioned Architecture Decision Records for **tenon**. Beca
 | [0010](./0010-production-postgres-pg-boss-and-release-governance.md) | Production PostgreSQL / `pg-boss` Runtime & Open-Source Release Governance | `1.0.0` | Accepted | 2026-12-18 |
 | [0011](./0011-three-statement-cash-flow-and-reconciliation.md) | Three-Statement Cash Flow & Reconciliation Invariant | `1.0.0` | Accepted | 2026-12-18 |
 | [0012](./0012-dynamic-openapi-and-nine-module-erp.md) | Dynamic OpenAPI 3.1 Specification & Nine-Module ERP Suite | `1.0.0` | Accepted | 2026-12-18 |
+| [0013](./0013-trial-balance-account-ledger-and-coa-governance.md) | Trial Balance, Account Ledger Drill-Down, Debt-Financing Classification & CoA Governance | `1.0.0` | Accepted | 2026-12-19 |
+| [0014](./0014-debt-financing-prepaids-and-eleven-module-erp.md) | Notes Payable, Prepaid Expenses & Eleven-Module ERP Suite | `1.0.0` | Accepted | 2026-12-19 |
 
 ## Versioning & Lifecycle Policy
 

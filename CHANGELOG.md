@@ -6,6 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-19
+
+### Added
+
+- **Trial Balance & Account Ledger Drill-Down (`@tenon/kernel`, ADR-0013):**
+  - Added `TrialBalanceLine`, `AccountLedgerEntry`, `AccountLedger`, `getTrialBalance(db)`, and `getAccountLedger(db, accountCode)` in `packages/kernel/src/reports.ts`; `getFinancialStatements()` now embeds `trialBalance`.
+  - Added `GET /api/ledger/accounts/:accountCode/entries` (404 `ACCOUNT_NOT_FOUND` for unknown codes) with running normal-balance-signed balances and reversal markers.
+  - Added OpenAPI schemas `TrialBalanceLine`, `AccountLedger`, `AccountLedgerEntry` and the `AccountCodePath` parameter.
+- **Trial Balance Invariant (`@tenon/sim-harness`, ADR-0013):** `assertKernelInvariants()` invariant #10 asserts a balanced trial balance consistent with raw journal lines, the Balance Sheet, and the Income Statement.
+- **Chart-of-Accounts Governance (`@tenon/cli`, ADR-0013):** `buildConsolidatedChartOfAccounts()`, `findChartOfAccountsConflicts()` (name / type / normalBalance / code-range), `DEFAULT_MODULE_MANIFESTS`, and the `tenon coa [paths…] [--json]` command.
+- **Web Trial Balance View (`apps/web`, ADR-0013):** `TrialBalanceView` with balanced badge, grouped account table, and accessible account-ledger drill-down panel.
+- **Two New Isolated Vertical Modules — 11-Module ERP (`packages/modules/`, ADR-0014):**
+  - `@tenon/module-notes-payable`: `fund_loan` (`DR 1000 / CR 2400`), repeatable `pay_interest` (`DR 6500 / CR 1000`), `repay_loan` (`DR 2400 / CR 1000`), `cancel`; 3 seeds; fuzz seed `20261226`.
+  - `@tenon/module-prepaid-expenses`: `pay_upfront` (`DR 1400 / CR 1000`), `amortize` (`DR 6400 / CR 1400`), `cancel`; 3 seeds; fuzz seed `20261227`.
+- **Architecture Decision Records:** Added versioned ADRs `0013` and `0014`.
+
+### Changed
+
+- Cash-flow classifier now treats `24xx` (long-term debt) counter-accounts as **financing** (precedence: equity → `24xx` → `15xx` investing → operating).
+- Web shell is now responsive: below `lg` the navigation rail becomes an off-canvas drawer (menu button, backdrop, Escape to close), header controls wrap, and wide tables scroll within their cards — no horizontal page scroll at phone widths.
+- `GET /api/ledger/trial-balance` now returns `{ lines, totalDebitCents, totalCreditCents, isBalanced, generatedAt, accounts }`; `getTrialBalance` moved from `ledger.ts` to `reports.ts` (still exported from `@tenon/kernel`).
+
+### Deprecated
+
+- `TrialBalance.accounts` (legacy per-account rows including zero-activity accounts). Use `TrialBalance.lines`.
+
 ## [0.5.0] - 2026-12-18
 
 ### Added

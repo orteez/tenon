@@ -325,6 +325,13 @@ function buildCoreParameters(): Record<string, OpenApiParameterObject> {
       description: "Immutable General Ledger journal entry identifier.",
       schema: { type: "string" },
     },
+    AccountCodePath: {
+      name: "accountCode",
+      in: "path",
+      required: true,
+      description: "Chart of Accounts code (for example, 1000).",
+      schema: { type: "string" },
+    },
     PeriodIdPath: {
       name: "periodId",
       in: "path",
@@ -587,14 +594,104 @@ function buildCoreSchemas(): Record<string, OpenApiSchemaObject> {
         netBalanceCents: { type: "integer" },
       },
     },
+    TrialBalanceLine: {
+      type: "object",
+      required: [
+        "accountCode",
+        "accountName",
+        "accountType",
+        "debitCents",
+        "creditCents",
+        "balanceCents",
+      ],
+      properties: {
+        accountCode: { type: "string" },
+        accountName: { type: "string" },
+        accountType: {
+          type: "string",
+          enum: ["asset", "liability", "equity", "revenue", "expense"],
+        },
+        debitCents: { type: "integer", description: "Sum of all debit postings." },
+        creditCents: { type: "integer", description: "Sum of all credit postings." },
+        balanceCents: {
+          type: "integer",
+          description:
+            "Normal-balance signed balance: debit-normal = debits - credits; credit-normal = credits - debits.",
+        },
+      },
+    },
     TrialBalance: {
       type: "object",
-      required: ["accounts", "totalDebitCents", "totalCreditCents", "isBalanced"],
+      required: [
+        "lines",
+        "totalDebitCents",
+        "totalCreditCents",
+        "isBalanced",
+        "generatedAt",
+        "accounts",
+      ],
       properties: {
-        accounts: { type: "array", items: schemaRef("TrialBalanceAccount") },
+        lines: {
+          type: "array",
+          description: "Accounts with any postings, sorted by accountCode ascending.",
+          items: schemaRef("TrialBalanceLine"),
+        },
         totalDebitCents: { type: "integer" },
         totalCreditCents: { type: "integer" },
         isBalanced: { type: "boolean" },
+        generatedAt: { type: "string", format: "date-time" },
+        accounts: {
+          type: "array",
+          description:
+            "Deprecated legacy view of every Chart of Accounts entry, including zero-activity accounts. Prefer lines.",
+          items: schemaRef("TrialBalanceAccount"),
+        },
+      },
+    },
+    AccountLedgerEntry: {
+      type: "object",
+      required: [
+        "journalEntryId",
+        "postedAt",
+        "memo",
+        "moduleId",
+        "recordId",
+        "debitCents",
+        "creditCents",
+        "runningBalanceCents",
+        "reversedEntryId",
+      ],
+      properties: {
+        journalEntryId: { type: "string" },
+        postedAt: { type: "string", format: "date-time" },
+        memo: { type: ["string", "null"] },
+        moduleId: { type: ["string", "null"] },
+        recordId: { type: ["string", "null"] },
+        debitCents: { type: "integer" },
+        creditCents: { type: "integer" },
+        runningBalanceCents: {
+          type: "integer",
+          description: "Normal-balance signed running balance in chronological order.",
+        },
+        reversedEntryId: { type: ["string", "null"] },
+      },
+    },
+    AccountLedger: {
+      type: "object",
+      required: ["accountCode", "accountName", "accountType", "entries", "endingBalanceCents"],
+      properties: {
+        accountCode: { type: "string" },
+        accountName: { type: "string" },
+        accountType: {
+          type: "string",
+          enum: ["asset", "liability", "equity", "revenue", "expense"],
+        },
+        entries: {
+          type: "array",
+          description: "Chronological ascending (postedAt, then journalEntryId).",
+          items: schemaRef("AccountLedgerEntry"),
+        },
+        endingBalanceCents: { type: "integer" },
       },
     },
     StatementAccountLine: {
@@ -722,12 +819,13 @@ function buildCoreSchemas(): Record<string, OpenApiSchemaObject> {
     },
     FinancialStatements: {
       type: "object",
-      required: ["asOf", "incomeStatement", "balanceSheet", "cashFlowStatement"],
+      required: ["asOf", "incomeStatement", "balanceSheet", "cashFlowStatement", "trialBalance"],
       properties: {
         asOf: { type: "string", format: "date-time" },
         incomeStatement: schemaRef("IncomeStatement"),
         balanceSheet: schemaRef("BalanceSheet"),
         cashFlowStatement: schemaRef("CashFlowStatement"),
+        trialBalance: schemaRef("TrialBalance"),
       },
     },
     ReverseEntryRequest: {
@@ -977,6 +1075,23 @@ function buildCorePaths(): Record<string, OpenApiPathItemObject> {
         },
       },
     },
+    "/api/ledger/accounts/{accountCode}/entries": {
+      get: {
+        operationId: "getAccountLedger",
+        summary: "Get account ledger detail",
+        description:
+          "Returns every journal entry posted to the account in chronological order with a normal-balance signed running balance. Responds 404 ACCOUNT_NOT_FOUND for unknown account codes.",
+        tags: ["Ledger"],
+        parameters: [paramRef("AccountCodePath")],
+        responses: {
+          "200": {
+            description: "Chronological account ledger with running and ending balances",
+            content: jsonContent(schemaRef("AccountLedger")),
+          },
+          ...errorResponses(),
+        },
+      },
+    },
     "/api/ledger/statements": {
       get: {
         operationId: "getFinancialStatements",
@@ -998,7 +1113,7 @@ function buildCorePaths(): Record<string, OpenApiPathItemObject> {
         operationId: "getCashFlowStatement",
         summary: "Get direct-method cash flow statement",
         description:
-          "Classifies net cash journal entries into operating, investing (15xx fixed assets), and financing (equity) activities and reconciles ending cash against the Balance Sheet.",
+          "Classifies net cash journal entries into operating, investing (15xx fixed assets), and financing (equity, 24xx long-term debt) activities and reconciles ending cash against the Balance Sheet.",
         tags: ["Ledger"],
         parameters: [
           {

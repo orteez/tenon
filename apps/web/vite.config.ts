@@ -67,6 +67,14 @@ export default defineConfig({
         __dirname,
         "../../packages/modules/vendor-credits/src/index.ts",
       ),
+      "@tenon/module-notes-payable": path.resolve(
+        __dirname,
+        "../../packages/modules/notes-payable/src/index.ts",
+      ),
+      "@tenon/module-prepaid-expenses": path.resolve(
+        __dirname,
+        "../../packages/modules/prepaid-expenses/src/index.ts",
+      ),
     },
   },
 });

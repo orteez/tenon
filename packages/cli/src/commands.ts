@@ -2,6 +2,12 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { type ModuleManifest, ModuleManifestSchema } from "@tenon/manifest-sdk";
 import { type FuzzSummary, runModuleFuzzSuite } from "@tenon/sim-harness";
+import {
+  buildConsolidatedChartOfAccounts,
+  findChartOfAccountsConflicts,
+  formatChartOfAccountsConflicts,
+  formatChartOfAccountsTable,
+} from "./chart-of-accounts.js";
 import { scaffoldModuleSlice } from "./scaffold.js";
 
 export interface ValidationIssue {
@@ -30,6 +36,13 @@ const USAGE_TEXT = [
   "  tenon validate <path-to-json>",
   '  tenon scaffold <module-id> --name "<Name>" --entity "<Entity>" [--out <dir>] [--description "<Desc>"]',
   "  tenon fuzz <path-to-json> [--runs 20] [--seed 20261218]",
+  "  tenon coa [<path-to-json>...] [--json]",
+  "",
+  "Commands:",
+  "  coa   Consolidate the shared chart of accounts across modules (built-in modules",
+  "        by default, or the given manifest JSON files) and fail on conflicting",
+  "        name/type/normal-balance declarations or code-range violations",
+  "        (1xxx asset, 2xxx liability, 3xxx equity, 4xxx revenue, 5xxx-9xxx expense).",
 ].join("\n");
 
 export function validateManifestJson(rawJson: string): ValidateManifestResult {
@@ -336,6 +349,83 @@ export async function runCli(argv: readonly string[], io?: CliIo): Promise<numbe
       stderr(`Fuzz suite failed for "${loaded.manifest.id}": ${message}`);
       return 1;
     }
+  }
+
+  if (command === "coa") {
+    const json = rest.includes("--json");
+    const parsed = parseFlags(
+      rest.filter((token) => token !== "--json"),
+      new Set(),
+    );
+    if (!parsed.ok) {
+      stderr(parsed.error);
+      stderr("Usage: tenon coa [<path-to-json>...] [--json]");
+      return 1;
+    }
+
+    let manifests: readonly ModuleManifest[];
+    let source: string;
+    if (parsed.parsed.positionals.length === 0) {
+      const { DEFAULT_MODULE_MANIFESTS } = await import("./default-manifests.js");
+      manifests = DEFAULT_MODULE_MANIFESTS;
+      source = "built-in modules";
+    } else {
+      const loadedManifests: ModuleManifest[] = [];
+      let failed = false;
+      for (const filePath of parsed.parsed.positionals) {
+        const loaded = await readManifestFile(filePath, cwd);
+        if (!loaded.ok) {
+          failed = true;
+          stderr(`Invalid manifest "${filePath}" (${loaded.errors.length} error(s)):`);
+          for (const errLine of loaded.errors) {
+            stderr(`  - ${errLine}`);
+          }
+        } else {
+          loadedManifests.push(loaded.manifest);
+        }
+      }
+      if (failed) {
+        return 1;
+      }
+      manifests = loadedManifests;
+      source = `${loadedManifests.length} manifest file(s)`;
+    }
+
+    const accounts = buildConsolidatedChartOfAccounts(manifests);
+    const conflicts = findChartOfAccountsConflicts(manifests);
+    const ok = conflicts.length === 0;
+
+    if (json) {
+      stdout(
+        JSON.stringify(
+          {
+            ok,
+            moduleCount: manifests.length,
+            modules: manifests.map((m) => m.id),
+            accountCount: accounts.length,
+            accounts,
+            conflicts,
+          },
+          null,
+          2,
+        ),
+      );
+    } else {
+      stdout(
+        `Consolidated chart of accounts: ${accounts.length} account(s) across ${manifests.length} module(s) (${source})`,
+      );
+      stdout(formatChartOfAccountsTable(accounts));
+      if (ok) {
+        stdout("No chart-of-accounts conflicts.");
+      }
+    }
+
+    if (!ok) {
+      stderr(`Chart-of-accounts governance FAILED: ${conflicts.length} conflict(s):`);
+      stderr(formatChartOfAccountsConflicts(conflicts));
+      return 1;
+    }
+    return 0;
   }
 
   stderr(`Unknown command "${command}". Run "tenon --help" for usage.`);
